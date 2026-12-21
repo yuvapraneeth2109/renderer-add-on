@@ -6,6 +6,7 @@
 //   renderer → designer   { source: 'renderer-addon', type: 'ready', version }
 //   designer → renderer   { source: 'renderer-addon', type: 'load-model',
 //                           buffer: ArrayBuffer, name: 'sofa.usdc',
+//                           resources?: [{ name: 'Fabric_BaseColor.jpg', buffer: ArrayBuffer }, ...],
 //                           options?: { angles: ['front', ...], size, quality,
 //                                       background, delivery, autoRender } }
 //   renderer → designer   { source: 'renderer-addon', type: 'model-loaded', name }
@@ -67,7 +68,17 @@ export function listenForModels(onModel) {
       postToHost('error', { message: 'load-model needs the model as an ArrayBuffer in "buffer".' });
       return;
     }
-    onModel({ buffer: data.buffer, name: String(data.name || 'model').slice(0, 120), options: data.options || {} });
+    // Optional extra files (textures / .bin next to a .usdc or .gltf): [{ name, buffer }]
+    let resources = null;
+    if (Array.isArray(data.resources) && data.resources.length) {
+      resources = new Map();
+      for (const r of data.resources) {
+        if (r && r.name && r.buffer instanceof ArrayBuffer) {
+          resources.set(String(r.name).split(/[\\/]/).pop().toLowerCase(), new Blob([r.buffer]));
+        }
+      }
+    }
+    onModel({ buffer: data.buffer, name: String(data.name || 'model').slice(0, 120), options: data.options || {}, resources });
   });
 
   // Tell the designer we're listening. Sent a few times in case its

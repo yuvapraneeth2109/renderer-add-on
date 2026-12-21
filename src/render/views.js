@@ -52,11 +52,11 @@ export const VIEWS = {
     description: 'Armrest detail, from above',
     kind: 'close',
     anchor: 'arm',
-    rotate: 28,
-    height: 32,
+    rotate: 30,
+    height: 28,
     lens: 70,
     // Radius of the framed area, as a fraction of the model's largest dimension
-    frame: 0.2,
+    frame: 0.26,
   },
   leftCloseup: {
     label: 'Left closeup',
@@ -145,17 +145,24 @@ export function computeAnchors(root, box) {
 
   // Armrest: scan the front half of the model near its right edge and take
   // the highest surface. On a sofa or chair that is the top of the arm.
-  let arm = null;
+  // Among points at (nearly) that height, the one nearest the front-middle
+  // of the arm is used — that's where a hand rests.
+  const candidates = [];
   for (const fx of [0.9, 0.84, 0.78]) {
     for (const fz of [-0.1, 0.1, 0.3, 0.5, 0.7]) {
       const x = box.min.x + halfX + halfX * fx;
       const z = box.min.z + halfZ + halfZ * fz;
       const y = surfaceHeight(raycaster, meshes, box, x, z);
       // Ignore hits that are really the back rest (taller than 90% of the model)
-      if (y !== null && y < box.min.y + h * 0.9 && (!arm || y > arm.y + 1e-4)) {
-        arm = new Vector3(x, y, z);
-      }
+      if (y !== null && y < box.min.y + h * 0.9) candidates.push({ point: new Vector3(x, y, z), fx, fz });
     }
+  }
+  let arm = null;
+  if (candidates.length) {
+    const top = Math.max(...candidates.map((c) => c.point.y));
+    const near = candidates.filter((c) => c.point.y >= top - h * 0.03);
+    near.sort((a, b) => Math.abs(a.fz - 0.3) - Math.abs(b.fz - 0.3) || Math.abs(a.fx - 0.84) - Math.abs(b.fx - 0.84));
+    arm = near[0].point;
   }
   if (!arm) arm = new Vector3(box.min.x + halfX * 1.82, box.min.y + h * 0.6, box.min.z + halfZ * 1.2);
 

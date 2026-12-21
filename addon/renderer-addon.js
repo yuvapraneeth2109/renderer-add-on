@@ -41,6 +41,9 @@ export const ANGLES = ['front', 'back', 'threeQuarter', 'side', 'handCloseup', '
  * @property {'studio'|'white'|'warm'} [background]
  * @property {'files'|'zip'} [delivery]
  * @property {boolean} [autoRender]  Start rendering the pre-ticked angles straight away.
+ * @property {Array<File|{name: string, data: Blob|ArrayBuffer}>} [resources]
+ *           Texture / .bin files that sit next to a .usdc or .gltf (matched by file name).
+ *           Not needed for .glb or .usdz — those carry their textures inside.
  * @property {(event: {type: string} & Record<string, any>) => void} [onEvent]
  *           Receives 'model-loaded', 'render-progress', 'renders-complete', 'error', 'closed'.
  */
@@ -86,7 +89,9 @@ export function openStudioRender(model, options = {}) {
   });
   done.catch(() => {}); // callers that ignore `done` shouldn't see an unhandled rejection
 
-  const modelPromise = resolveModel(model, options.name);
+  const modelPromise = Promise.all([resolveModel(model, options.name), resolveResources(options.resources)]).then(
+    ([m, resources]) => ({ ...m, resources })
+  );
   let sent = false;
   let readyTimer = null;
   let closedPoll = null;
@@ -101,15 +106,16 @@ export function openStudioRender(model, options = {}) {
       sent = true;
       clearTimeout(readyTimer);
       modelPromise.then(
-        ({ buffer, name }) => {
+        ({ buffer, name, resources }) => {
           const payload = {
             source: PROTOCOL,
             type: 'load-model',
             buffer,
             name,
+            resources,
             options: pickOptions(options),
           };
-          event.source.postMessage(payload, rendererOrigin, [buffer]);
+          event.source.postMessage(payload, rendererOrigin, [buffer, ...resources.map((r) => r.buffer)]);
         },
         (err) => {
           console.error(err);
@@ -125,6 +131,7 @@ export function openStudioRender(model, options = {}) {
       cleanup('closed');
       return;
     }
+    if (data.type === 'ready') return; // repeated announcements after the model was sent
 
     emit(data);
     if (data.type === 'renders-complete') resolveDone({ files: data.files || [], cancelled: !!data.cancelled });
@@ -226,6 +233,19 @@ async function resolveModel(model, nameHint) {
   return { buffer: value, name: name || 'model.glb' };
 }
 
+async function resolveResources(list) {
+  if (!Array.isArray(list) || !list.length) return [];
+  const out = [];
+  for (const item of list) {
+    const name = item?.name;
+    const data = item instanceof Blob ? item : item?.data;
+    if (!name || !data) continue;
+    const buffer = data instanceof Blob ? await data.arrayBuffer() : data instanceof ArrayBuffer ? data : null;
+    if (buffer) out.push({ name: String(name), buffer });
+  }
+  return out;
+}
+
 function createModal(src, onClose) {
   const wrap = document.createElement('div');
   wrap.setAttribute('role', 'dialog');
@@ -236,7 +256,11 @@ function createModal(src, onClose) {
     zIndex: '2147483000',
     background: 'rgba(0,0,0,0.55)',
     display: 'flex',
-    padding: 'min(3vw, 28px)',
+    padding: '56px min(3vw, 28px) min(3vw, 28px)',
+  });
+  // Clicking the dimmed area around the renderer closes it
+  wrap.addEventListener('click', (e) => {
+    if (e.target === wrap) onClose();
   });
 
   const frame = document.createElement('iframe');

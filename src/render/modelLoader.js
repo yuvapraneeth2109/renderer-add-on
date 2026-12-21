@@ -96,34 +96,128 @@ export async function fetchModel(url, onProgress) {
 // Parsing
 // ---------------------------------------------------------------------------
 
-let gltfLoader = null;
+// Decoders are created once and shared (they keep worker pools alive).
+let dracoLoader = null;
+let ktx2Loader = null;
 
-function getGLTFLoader(renderer) {
-  if (gltfLoader) return gltfLoader;
-  const manager = new LoadingManager();
-  gltfLoader = new GLTFLoader(manager);
-
+function getGLTFLoader(renderer, manager) {
   const base = import.meta.env.BASE_URL || '/';
-  const draco = new DRACOLoader(manager);
-  draco.setDecoderPath(`${base}decoders/draco/`);
-  gltfLoader.setDRACOLoader(draco);
-
-  const ktx2 = new KTX2Loader(manager);
-  ktx2.setTranscoderPath(`${base}decoders/basis/`);
-  try {
-    ktx2.detectSupport(renderer);
-    gltfLoader.setKTX2Loader(ktx2);
-  } catch (err) {
-    console.warn('KTX2 textures are not supported on this device:', err);
+  if (!dracoLoader) {
+    dracoLoader = new DRACOLoader();
+    dracoLoader.setDecoderPath(`${base}decoders/draco/`);
   }
+  if (ktx2Loader === null) {
+    ktx2Loader = new KTX2Loader();
+    ktx2Loader.setTranscoderPath(`${base}decoders/basis/`);
+    try {
+      ktx2Loader.detectSupport(renderer);
+    } catch (err) {
+      console.warn('KTX2 textures are not supported on this device:', err);
+      ktx2Loader = false;
+    }
+  }
+  const loader = new GLTFLoader(manager);
+  loader.setDRACOLoader(dracoLoader);
+  if (ktx2Loader) loader.setKTX2Loader(ktx2Loader);
+  loader.setMeshoptDecoder(MeshoptDecoder);
+  return loader;
+}
 
-  gltfLoader.setMeshoptDecoder(MeshoptDecoder);
-  return gltfLoader;
+function baseName(url) {
+  let clean = String(url).split(/[?#]/)[0];
+  try {
+    clean = decodeURIComponent(clean);
+  } catch {
+    // keep as is
+  }
+  return clean.split(/[\\/]/).pop().toLowerCase();
+}
+
+// A LoadingManager that serves texture / .bin files the user dropped next to
+// the model (matched by file name), and records the ones that are missing.
+function createManager(resources) {
+  const manager = new LoadingManager();
+  const blobUrls = new Map();
+  const missing = new Set();
+
+  manager.setURLModifier((url) => {
+    if (/^(data|blob):/.test(url)) return url;
+    const key = baseName(url);
+    const blob = resources?.get(key);
+    if (!blob) return url;
+    if (!blobUrls.has(key)) blobUrls.set(key, URL.createObjectURL(blob));
+    return blobUrls.get(key);
+  });
+  manager.onError = (url) => {
+    if (!/^(data|blob):/.test(url) || [...blobUrls.values()].includes(url)) missing.add(baseName(url) || url);
+  };
+
+  return {
+    manager,
+    missing,
+    dispose() {
+      for (const u of blobUrls.values()) URL.revokeObjectURL(u);
+      blobUrls.clear();
+    },
+  };
+}
+
+const TEXTURE_SLOTS = [
+  'map', 'normalMap', 'roughnessMap', 'metalnessMap', 'aoMap', 'emissiveMap', 'alphaMap', 'bumpMap',
+  'displacementMap', 'clearcoatMap', 'clearcoatNormalMap', 'clearcoatRoughnessMap', 'sheenColorMap',
+  'sheenRoughnessMap', 'specularIntensityMap', 'specularColorMap', 'transmissionMap', 'thicknessMap',
+  'iridescenceMap', 'iridescenceThicknessMap', 'anisotropyMap', 'lightMap',
+];
+
+function hasImage(tex) {
+  const img = tex.image;
+  if (!img) return false;
+  if (Array.isArray(img)) return img.length > 0;
+  if (img.data) return true; // DataTexture
+  return (img.width || img.naturalWidth || 0) > 0;
+}
+
+// Textures that failed to load have no image, which the path tracer can't
+// handle. They are removed so the model still renders (without that map).
+// Returns the number of maps removed.
+export function removeBrokenTextures(root) {
+  let removed = 0;
+  root.traverse((obj) => {
+    if (!obj.isMesh) return;
+    const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+    for (const mat of mats) {
+      if (!mat) continue;
+      for (const slot of TEXTURE_SLOTS) {
+        const tex = mat[slot];
+        if (tex && tex.isTexture && !tex.isRenderTargetTexture && !hasImage(tex)) {
+          mat[slot] = null;
+          removed++;
+        }
+      }
+      mat.needsUpdate = true;
+    }
+  });
+  return removed;
+}
+
+// Picks the model out of a set of dropped files and turns the rest into
+// resources (textures, .bin) keyed by lower-case file name.
+const MODEL_PRIORITY = ['.usdz', '.glb', '.usdc', '.usda', '.usd', '.gltf'];
+export function splitDroppedFiles(files) {
+  const ext = (f) => (f.name.match(/\.[a-z0-9]+$/i) || [''])[0].toLowerCase();
+  const models = files.filter((f) => MODEL_PRIORITY.includes(ext(f)));
+  models.sort((a, b) => MODEL_PRIORITY.indexOf(ext(a)) - MODEL_PRIORITY.indexOf(ext(b)) || a.name.localeCompare(b.name));
+  const model = models[0] || null;
+  const resources = new Map();
+  for (const f of files) if (f !== model) resources.set(f.name.toLowerCase(), f);
+  return { model, resources, otherModels: models.slice(1) };
 }
 
 // Parses model bytes into a three.js Object3D.
-// Returns { root, format, animations }
-export async function parseModel(buffer, { name = '', renderer, baseUrl = '' } = {}) {
+// resources: optional Map(lower-case file name -> Blob) for textures and .bin
+// files that sit next to the model.
+// Returns { root, format, animations, missing: [file names that couldn't be found] }
+export async function parseModel(buffer, { name = '', renderer, baseUrl = '', resources = null } = {}) {
   if (!buffer || buffer.byteLength === 0) {
     throw new ModelLoadError('This file is empty', 'Pick a .glb or .usdc file that contains a 3D model.');
   }
@@ -139,18 +233,22 @@ export async function parseModel(buffer, { name = '', renderer, baseUrl = '' } =
     );
   }
 
+  const io = createManager(resources);
   try {
     if (format === 'glb' || format === 'gltf') {
-      const loader = getGLTFLoader(renderer);
+      const loader = getGLTFLoader(renderer, io.manager);
       const data = format === 'gltf' ? new TextDecoder().decode(buffer) : buffer;
       const gltf = await loader.parseAsync(data, baseUrl);
       const root = gltf.scene || gltf.scenes?.[0];
       if (!root) throw new Error('The glTF file has no scene.');
-      return { root, format, animations: gltf.animations || [] };
+      removeBrokenTextures(root);
+      return { root, format, animations: gltf.animations || [], missing: [...io.missing] };
     }
 
-    // USD family
-    const loader = new USDLoader();
+    // USD family. A standalone .usdc/.usda looks for its textures next to
+    // itself; with no base URL they're requested by file name, which the
+    // manager maps to dropped files.
+    const loader = new USDLoader(io.manager);
     const root = await new Promise((resolve, reject) => {
       try {
         loader.parse(format === 'usda' ? new TextDecoder().decode(buffer) : buffer, baseUrl, resolve, reject);
@@ -158,7 +256,8 @@ export async function parseModel(buffer, { name = '', renderer, baseUrl = '' } =
         reject(err);
       }
     });
-    return { root, format, animations: root.animations || [] };
+    removeBrokenTextures(root);
+    return { root, format, animations: root.animations || [], missing: [...io.missing] };
   } catch (err) {
     console.error(err);
     if (format === 'gltf' && /external|uri|fetch|404|Failed to load/i.test(String(err?.message))) {
@@ -171,5 +270,8 @@ export async function parseModel(buffer, { name = '', renderer, baseUrl = '' } =
       `Couldn’t read this ${format.toUpperCase()} file`,
       'The file may be damaged or use a feature the loader doesn’t support. Try exporting it again as .glb.'
     );
+  } finally {
+    // Images are decoded by now; the blob URLs aren't needed any more
+    setTimeout(() => io.dispose(), 5000);
   }
 }

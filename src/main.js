@@ -36,7 +36,7 @@ import { GenerateMeshBVHWorker } from 'three-mesh-bvh/worker';
 import { initUNetFromURL } from 'oidn-webgpu';
 
 import { Backdrop } from './render/Backdrop.js';
-import { ACCEPTED_EXTENSIONS, ModelLoadError, fetchModel, parseModel } from './render/modelLoader.js';
+import { ACCEPTED_EXTENSIONS, ModelLoadError, fetchModel, parseModel, splitDroppedFiles } from './render/modelLoader.js';
 import {
   HEIGHT_LIMITS,
   VIEWS,
@@ -147,6 +147,7 @@ const ui = {
   replaceBtn: $('replace-btn'),
   backBtn: $('back-btn'),
   status: $('status'),
+  notice: $('notice'),
   statusText: $('status-text'),
   statusTime: $('status-time'),
   progress: $('progress-fill'),
@@ -230,9 +231,9 @@ if (EMBEDDED) {
     if (window.opener) window.close();
     else postToHost('close');
   });
-  listenForModels(async ({ buffer, name, options }) => {
+  listenForModels(async ({ buffer, name, options, resources }) => {
     applyOptions(options);
-    await loadModel(buffer, name);
+    await loadModel(buffer, name, { resources });
   });
 }
 
@@ -333,9 +334,9 @@ function animate() {
 
 function setupFileInputs() {
   ui.fileInput.addEventListener('change', () => {
-    const file = ui.fileInput.files?.[0];
+    const files = [...(ui.fileInput.files || [])];
     ui.fileInput.value = '';
-    if (file) loadFromFile(file);
+    if (files.length) loadFromFiles(files);
   });
 
   ui.replaceBtn.addEventListener('click', () => ui.fileInput.click());
@@ -359,26 +360,59 @@ function setupFileInputs() {
     depth = Math.max(0, depth - 1);
     if (!depth) ui.stage.classList.remove('dragging');
   });
-  ui.stage.addEventListener('drop', (e) => {
+  ui.stage.addEventListener('drop', async (e) => {
     if (!hasFiles(e)) return;
     e.preventDefault();
     depth = 0;
     ui.stage.classList.remove('dragging');
     if (state.batch) return;
-    const file = e.dataTransfer.files?.[0];
-    if (file) loadFromFile(file);
+    const files = await collectDroppedFiles(e.dataTransfer);
+    if (files.length) loadFromFiles(files);
   });
   // A file dropped outside the stage shouldn't navigate away
   window.addEventListener('dragover', (e) => e.preventDefault());
   window.addEventListener('drop', (e) => e.preventDefault());
 }
 
-async function loadFromFile(file) {
-  const ext = (file.name.match(/\.[a-z0-9]+$/i) || [''])[0].toLowerCase();
-  if (ext && !ACCEPTED_EXTENSIONS.includes(ext)) {
-    showError('Unsupported file', `“${file.name}” isn’t a 3D model this renderer understands. Use ${ACCEPTED_EXTENSIONS.join(', ')}.`, true);
+// Files from a drop, including the contents of dropped folders.
+async function collectDroppedFiles(dataTransfer) {
+  const items = [...(dataTransfer.items || [])];
+  const entries = items.map((item) => item.webkitGetAsEntry?.()).filter(Boolean);
+  if (!entries.length) return [...(dataTransfer.files || [])];
+
+  const files = [];
+  const readEntry = async (entry, depth) => {
+    if (entry.isFile) {
+      files.push(await new Promise((resolve, reject) => entry.file(resolve, reject)));
+    } else if (entry.isDirectory && depth < 4) {
+      const reader = entry.createReader();
+      for (;;) {
+        const batch = await new Promise((resolve, reject) => reader.readEntries(resolve, reject));
+        if (!batch.length) break;
+        for (const child of batch) await readEntry(child, depth + 1);
+      }
+    }
+  };
+  try {
+    for (const entry of entries) await readEntry(entry, 0);
+  } catch (err) {
+    console.warn('Could not read part of the drop:', err);
+  }
+  return files.length ? files : [...(dataTransfer.files || [])];
+}
+
+// One model file, plus (optionally) its textures / .bin files.
+async function loadFromFiles(files) {
+  const { model, resources } = splitDroppedFiles(files);
+  if (!model) {
+    const names = files.slice(0, 3).map((f) => `“${f.name}”`).join(', ');
+    showError('No 3D model in that drop', `${names} ${files.length > 1 ? 'aren’t models' : 'isn’t a model'} this renderer understands. Use ${ACCEPTED_EXTENSIONS.join(', ')}.`, true);
     return;
   }
+  return loadFromFile(model, resources);
+}
+
+async function loadFromFile(file, resources = null) {
   hideDropzone();
   setOverlay('Reading file…', file.name, 0);
   let buffer;
@@ -388,7 +422,7 @@ async function loadFromFile(file) {
     showError('Couldn’t read this file', 'Your browser couldn’t open it. Try copying it to your Mac first, then pick it again.', true);
     return;
   }
-  await loadModel(buffer, file.name);
+  await loadModel(buffer, file.name, { resources });
 }
 
 async function loadFromUrl(url, name) {
@@ -409,13 +443,13 @@ async function loadFromUrl(url, name) {
       setOverlay('Downloading model…', total ? `${mb(loaded)} of ${mb(total)} MB` : `${mb(loaded)} MB`, total ? loaded / total : 0);
     });
     const baseUrl = resolved.href.slice(0, resolved.href.lastIndexOf('/') + 1);
-    await loadModel(buffer, name || resolved.pathname, baseUrl, label);
+    await loadModel(buffer, name || resolved.pathname, { baseUrl, displayName: label });
   } catch (err) {
     handleLoadError(err);
   }
 }
 
-async function loadModel(buffer, name, baseUrl = '', displayName = null) {
+async function loadModel(buffer, name, { baseUrl = '', displayName = null, resources = null } = {}) {
   if (state.batch) return;
   if (!(await gpuReady)) return;
   if (state.busy) return;
@@ -425,10 +459,18 @@ async function loadModel(buffer, name, baseUrl = '', displayName = null) {
   setControlsEnabled(false);
   hideDropzone();
   clearResults();
+  showNotice('');
 
   try {
     setOverlay('Reading the model…', 'Parsing geometry and materials', 0.1);
-    const { root } = await parseModel(buffer, { name, renderer, baseUrl });
+    const { root, missing } = await parseModel(buffer, { name, renderer, baseUrl, resources });
+    if (missing.length) {
+      const list = missing.slice(0, 4).join(', ') + (missing.length > 4 ? ` and ${missing.length - 4} more` : '');
+      showNotice(
+        `${missing.length} texture${missing.length === 1 ? '' : 's'} not found (${list}), so ${missing.length === 1 ? 'it is' : 'they are'} left out. ` +
+          'A .usdc or .gltf keeps its textures in separate files — drop the model together with its texture files (or its whole folder), or use .usdz / .glb, which carry their textures inside.'
+      );
+    }
 
     removeCurrentModel();
     modelRoot = root;
@@ -967,6 +1009,11 @@ function setOverlay(title, detail, fraction) {
   ui.overlayTitle.textContent = title;
   ui.overlayDetail.textContent = detail || '';
   ui.overlayBar.style.width = `${Math.round(clamp(fraction || 0, 0, 1) * 100)}%`;
+}
+
+function showNotice(text) {
+  ui.notice.textContent = text;
+  ui.notice.hidden = !text;
 }
 
 function hideOverlay() {

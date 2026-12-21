@@ -21,6 +21,7 @@ Built with Vite, three.js `0.187`, [`three-gpu-pathtracer`](https://github.com/g
 - Full shots are framed **tightly** with the real perspective projection of the model's box, so every model — tall, wide, tiny or huge — fills the frame the same way.
 - The model is auto-centred, stood on the floor and placed on a **seamless studio cyclorama** that turns with the camera, so every angle (including the back) has a clean background.
 - Units and up-axis are handled: USD files in centimetres or Z-up load correctly.
+- A `.usdc` / `.gltf` whose textures are separate files: drop the model **together with its textures (or its whole folder)** — they're matched by file name. Missing textures are reported and left out instead of breaking the render. `.glb` and `.usdz` carry their textures inside, so they always just work.
 - Output sizes: 2048² (default), 1024², 1920×1080, 1600×2000, 4K, or any custom size via `?size=1200x900`.
 - Quality: Draft (64 spp), High (384 spp), Ultra (1024 spp) + AI denoise.
 - Backgrounds: Studio grey, White, Warm.
@@ -43,7 +44,7 @@ Keep the tab **visible** while rendering — browsers pause GPU work in hidden t
    ```bash
    node -v
    ```
-   You need **v20 or newer**. If it says "command not found", install the LTS from https://nodejs.org and reopen Terminal.
+   You need **v20.19 or newer** (v22 LTS recommended). If it says "command not found", install the LTS from https://nodejs.org and reopen Terminal.
 3. Clone the repo and open it in VS Code:
    ```bash
    cd ~/Desktop
@@ -131,6 +132,7 @@ The server hosting the model must allow CORS.
 | `delivery` | `files`, `zip` | `files` |
 | `autoRender` | `true` → start rendering the given angles immediately | `false` |
 | `mode` | `popup` (new tab) or `modal` (full-screen overlay in the designer) | `popup`, falls back to `modal` if the popup is blocked |
+| `resources` | texture / `.bin` files next to a `.usdc` or `.gltf` (array of `File`, or `{ name, data }`) | — |
 | `onEvent` | callback: `model-loaded`, `render-progress`, `renders-complete`, `error`, `closed` | — |
 
 As URL parameters: `?angles=front,back&size=fhd&quality=ultra&background=white&delivery=zip&autoRender=1`.
@@ -182,6 +184,8 @@ renderer-add-on/
 
 - **"Studio Render needs WebGPU"** — update Chrome / Safari. In Safari on older macOS, WebGPU is off by default.
 - **Only the first PNG downloaded** — Chrome asks "This site is trying to download multiple files": click **Allow**, or switch *Download as* to **One ZIP**. Every render also has a **Save** button.
-- **"This .gltf needs its other files"** — export as `.glb` (single file).
+- **"This .gltf needs its other files"** — export as `.glb` (single file), or drop the `.gltf` together with its `.bin` and textures.
+- **"N textures not found"** (common with `.usdc`) — drop the `.usdc` together with its texture files / folder, or export `.usdz`.
+- **USD sofa shows both footrest positions** — three.js' USD loader doesn't play USD animation, so a file that stores closed + open parts and switches them with animation shows both. Export that pose as its own file, or use the `.glb`.
 - **Render looks too dark / bright** — use the *Brightness* slider; it applies instantly without re-rendering.
 - **Very slow** — choose *Draft* quality and *1024 × 1024* to check angles, then render the final set at *High*.
