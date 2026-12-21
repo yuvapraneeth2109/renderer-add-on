@@ -654,6 +654,137 @@ input[type='range'] {
   flex-shrink: 0;
 }
 
+/* ---------- Add camera ---------- */
+.custom-label {
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.5px;
+  color: var(--muted);
+  margin: 14px 0 6px;
+}
+#custom-list:empty {
+  display: none;
+}
+.add-camera {
+  width: 100%;
+  margin-top: 10px;
+  padding: 12px 10px;
+}
+.angle.custom {
+  grid-template-columns: 26px minmax(0, 1fr) auto;
+}
+.angle-tools {
+  display: flex;
+  gap: 2px;
+}
+.icon-btn {
+  border: none;
+  background: transparent;
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  font-size: 13px;
+  color: var(--muted-2);
+  cursor: pointer;
+}
+.icon-btn:hover {
+  background: rgba(0, 0, 0, 0.06);
+  color: var(--text);
+}
+.icon-btn:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+.rename-input {
+  min-width: 0;
+  width: 100%;
+  border: 1.5px solid var(--accent);
+  border-radius: 8px;
+  padding: 6px 8px;
+  font-size: 14px;
+  font-weight: 600;
+  background: #fff;
+  color: var(--text);
+}
+.btn-small {
+  padding: 10px 14px;
+  font-size: 13px;
+  border-radius: 10px;
+}
+
+.cam-toolbar {
+  position: absolute;
+  left: 50%;
+  bottom: 16px;
+  transform: translateX(-50%);
+  width: min(720px, calc(100% - 24px));
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-areas:
+    'hint hint'
+    'lens actions';
+  gap: 10px 16px;
+  align-items: center;
+  padding: 14px 16px;
+  background: rgba(255, 255, 255, 0.94);
+  backdrop-filter: blur(10px);
+  border-radius: 16px;
+  box-shadow: 0 8px 30px rgba(0, 0, 0, 0.14);
+  z-index: 4;
+}
+.cam-hint {
+  grid-area: hint;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 10px;
+  font-size: 12px;
+  color: var(--muted-2);
+}
+.cam-hint strong {
+  font-size: 14px;
+  color: var(--text);
+}
+.cam-lens {
+  grid-area: lens;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) 52px;
+  align-items: center;
+  gap: 10px;
+  font-size: 13px;
+  font-weight: 600;
+}
+.cam-lens output {
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  color: var(--muted-2);
+}
+.cam-actions {
+  grid-area: actions;
+  display: flex;
+  gap: 8px;
+}
+.stage .quick-canvas {
+  position: absolute;
+  z-index: 1;
+}
+body.camera-mode .stage canvas {
+  outline: 2px solid var(--accent);
+  outline-offset: 0;
+}
+@media (max-width: 860px) {
+  .cam-toolbar {
+    grid-template-columns: 1fr;
+    grid-template-areas: 'hint' 'lens' 'actions';
+    bottom: 10px;
+    padding: 12px;
+  }
+  .cam-actions .btn {
+    flex: 1;
+  }
+}
+
 /* ---------- Phones & small tablets ---------- */
 @media (max-width: 860px) {
   body {

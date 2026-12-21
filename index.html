@@ -47,6 +47,24 @@
 
         <div class="drag-hint" id="drag-hint">Drop to load this model</div>
         <div class="angle-badge" id="angle-badge" hidden></div>
+
+        <!-- Add camera: shown while the user frames a shot by hand -->
+        <div class="cam-toolbar" id="cam-toolbar" hidden>
+          <div class="cam-hint">
+            <strong>Add camera</strong>
+            <span>Drag to orbit · scroll or pinch to zoom · right-drag or two fingers to move · the frame is your image</span>
+          </div>
+          <label class="cam-lens">
+            <span>Lens</span>
+            <input type="range" id="cam-lens" min="18" max="200" step="1" value="50" />
+            <output id="cam-lens-value">50 mm</output>
+          </label>
+          <div class="cam-actions">
+            <button class="btn btn-secondary btn-small" id="cam-cancel" type="button">Cancel</button>
+            <button class="btn btn-secondary btn-small" id="cam-save" type="button">Save camera</button>
+            <button class="btn btn-primary btn-small" id="cam-save-render" type="button">Save &amp; render</button>
+          </div>
+        </div>
       </main>
 
       <aside class="panel" id="panel">
@@ -68,7 +86,10 @@
             </span>
           </div>
           <div class="angle-list" id="angle-list"></div>
-          <div class="caption">Tick the angles you want. Each ticked angle is rendered and downloaded as its own PNG. Tap a name to preview it.</div>
+          <div class="custom-label" id="custom-label" hidden>Your cameras</div>
+          <div class="angle-list" id="custom-list"></div>
+          <button class="btn btn-secondary add-camera" id="add-camera-btn" type="button" disabled>＋ Add camera</button>
+          <div class="caption">Tick the angles you want. Each ticked angle is rendered and downloaded as its own PNG. Tap a name to preview it. Use Add camera to frame your own shot.</div>
         </section>
 
         <section>

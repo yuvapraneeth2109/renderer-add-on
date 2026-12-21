@@ -30,6 +30,7 @@ import {
   Vector3,
   WebGPURenderer,
 } from 'three/webgpu';
+import { SRGBColorSpace, WebGLRenderer } from 'three';
 import { HDRLoader } from 'three/examples/jsm/loaders/HDRLoader.js';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { WebGPUPathTracer, OIDNDenoiser } from 'three-gpu-pathtracer/webgpu';
@@ -45,9 +46,23 @@ import {
   clamp,
   computeAnchors,
   computeViewCamera,
+  fovFromLens,
+  LENS_LIMITS,
+  lensFromFov,
   positionFromOrbit,
   wrapDegrees,
 } from './render/views.js';
+import {
+  MAX_CAMERAS,
+  isCustomKey,
+  loadCameras,
+  newCameraId,
+  nextCameraLabel,
+  publicCamera,
+  sanitizeCamera,
+  saveCameras,
+  storageKey,
+} from './render/customCameras.js';
 import { canvasToPngBlob, downloadBlob, downloadZip, slugify } from './render/download.js';
 import { isEmbedded, listenForModels, postToHost } from './bridge.js';
 
@@ -127,6 +142,9 @@ const state = {
   autoRender: params.get('autoRender') === '1',
   busy: false, // loading a model
   batch: null, // { cancelled, results: [...] } while rendering
+  customCameras: [], // cameras placed with "Add camera" (see render/customCameras.js)
+  pendingCameras: null, // cameras sent by the designer before the model finished loading
+  cameraMode: false, // true while the user is placing a new camera
 };
 
 // ---------------------------------------------------------------------------
@@ -153,6 +171,15 @@ const ui = {
   statusTime: $('status-time'),
   progress: $('progress-fill'),
   angleList: $('angle-list'),
+  customList: $('custom-list'),
+  customLabel: $('custom-label'),
+  addCameraBtn: $('add-camera-btn'),
+  camToolbar: $('cam-toolbar'),
+  camLens: $('cam-lens'),
+  camLensValue: $('cam-lens-value'),
+  camCancel: $('cam-cancel'),
+  camSave: $('cam-save'),
+  camSaveRender: $('cam-save-render'),
   selectAll: $('select-all-btn'),
   clear: $('clear-btn'),
   sizeSelect: $('size-select'),
@@ -186,6 +213,9 @@ let movingCameraInCode = false;
 let gpuReady = null; // Promise that resolves once the renderer is set up
 let denoiseAvailable = true;
 let holdStatus = false; // keeps the 'Done' message up until the user does something
+let rasterPreviewOk = true; // the quick (non path traced) preview used while placing a camera
+let quickRenderer = null; // WebGL renderer for that preview, on its own canvas over the frame
+let cameraModeReturn = null; // where the camera was before "Add camera", for Cancel
 
 // Capture handshake: the 'complete' event fires inside renderSample(), and
 // the WebGPU canvas can only be read in the same task it was drawn in, so
@@ -300,7 +330,7 @@ async function initRenderer() {
   }
 
   // ?debug=1 exposes the internals in the console as window.studioRender
-  if (params.has('debug')) window.studioRender = { renderer, pathTracer, camera, controls, scene, state, get framing() { return framing; } };
+  if (params.has('debug')) window.studioRender = { renderer, pathTracer, camera, controls, scene, state, enterCameraMode, saveCustomCamera, get framing() { return framing; } };
 
   new ResizeObserver(() => requestAnimationFrame(applyCanvasSize)).observe(ui.stage);
   applyCanvasSize();
@@ -319,6 +349,21 @@ async function isWebGPUAvailable() {
 
 function animate() {
   if (!sceneReady) return;
+
+  // Placing a camera: a plain rasterized (WebGL) view of the model on its own
+  // canvas, instant and sharp while orbiting. The path tracer is left alone
+  // underneath; the saved camera is path traced as usual.
+  if (usingRasterPreview()) {
+    try {
+      quickRenderer.toneMappingExposure = state.exposure;
+      quickRenderer.render(scene, camera);
+      return;
+    } catch (err) {
+      console.warn('Quick preview failed, using the path traced preview instead:', err);
+      disableQuickPreview();
+    }
+  }
+
   pathTracer.renderSample();
 
   if (captureNow && pendingCapture) {
@@ -456,7 +501,11 @@ async function loadModel(buffer, name, { baseUrl = '', displayName = null, resou
   if (state.busy) return;
   state.busy = true;
   holdStatus = false;
+  if (state.cameraMode) exitCameraMode({ restore: false });
   sceneReady = false;
+  for (const cam of state.customCameras) state.selected.delete(cam.id);
+  state.customCameras = [];
+  renderCustomRows();
   setControlsEnabled(false);
   hideDropzone();
   clearResults();
@@ -482,6 +531,7 @@ async function loadModel(buffer, name, { baseUrl = '', displayName = null, resou
     state.modelName = cleanName(displayName || name);
     ui.modelTitle.textContent = state.modelName;
     document.title = `${state.modelName} · Studio Render`;
+    restoreCustomCameras();
 
     usePreviewSize();
     applyView(state.previewView || DEFAULT_PREVIEW_VIEW);
@@ -670,20 +720,65 @@ function setCamera({ target, rotate, height, distance }) {
   afterCameraMoved();
 }
 
+// --- Shots: the 7 fixed angles plus the user's own cameras -----------------
+
+function getCustomCamera(key) {
+  return isCustomKey(key) ? state.customCameras.find((c) => c.id === key) || null : null;
+}
+
+function isShot(key) {
+  return !!VIEWS[key] || !!getCustomCamera(key);
+}
+
+function shotLabel(key) {
+  return VIEWS[key]?.label ?? getCustomCamera(key)?.label ?? 'Camera';
+}
+
+function allShotKeys() {
+  return [...VIEW_ORDER, ...state.customCameras.map((c) => c.id)];
+}
+
+// Orbit parameters for a shot, with the camera's lens set.
+function shotCamera(key) {
+  if (VIEWS[key]) return computeViewCamera(key, camera, framing);
+  const cam = getCustomCamera(key);
+  camera.fov = fovFromLens(cam.lens);
+  camera.updateProjectionMatrix();
+  const target = new Vector3(...cam.target);
+  const offset = new Vector3(...cam.position).sub(target);
+  const distance = Math.max(offset.length(), 1e-6);
+  return {
+    target,
+    rotate: MathUtils.radToDeg(Math.atan2(offset.x, offset.z)),
+    height: MathUtils.radToDeg(Math.asin(clamp(offset.y / distance, -1, 1))),
+    distance,
+    lens: cam.lens,
+  };
+}
+
+function allRows() {
+  return [...ui.angleList.querySelectorAll('.angle'), ...ui.customList.querySelectorAll('.angle')];
+}
+
 function applyView(key, { fromUser = false } = {}) {
-  if (!framing || !VIEWS[key]) return;
+  if (!framing || !isShot(key)) return;
   if (fromUser) holdStatus = false;
-  setCamera(computeViewCamera(key, camera, framing));
+  setCamera(shotCamera(key));
   setPreviewView(key);
+  if (state.cameraMode) syncLensSlider();
 }
 
 function setPreviewView(key) {
   state.previewView = key;
-  for (const row of ui.angleList.querySelectorAll('.angle')) {
+  for (const row of allRows()) {
     row.classList.toggle('previewing', row.dataset.view === key);
   }
   ui.angleBadge.hidden = !framing;
-  ui.angleBadge.textContent = key ? VIEWS[key].label : 'Free view — drag to orbit';
+  if (state.cameraMode) {
+    ui.angleBadge.textContent = key ? `Starting from ${shotLabel(key)} · quick preview` : 'Quick preview · the render is path traced';
+  } else {
+    ui.angleBadge.textContent = key ? shotLabel(key) : 'Free view — drag to orbit';
+  }
 }
 
 function onUserMovedCamera() {
@@ -708,14 +803,68 @@ function afterCameraMoved() {
     if (delta > 0.05) {
       backdropPivot.rotation.y = angle;
       backdropPivot.updateMatrixWorld(true);
-      if (sceneReady) pathTracer.updateTransforms();
+      if (sceneReady && !usingRasterPreview()) pathTracer.updateTransforms();
     }
   }
-  if (sceneReady) pathTracer.updateCamera();
+  if (sceneReady && !usingRasterPreview()) pathTracer.updateCamera();
+}
+
+function usingRasterPreview() {
+  return state.cameraMode && rasterPreviewOk && !!quickRenderer;
+}
+
+// Created the first time "Add camera" is used. Shares the scene (geometry,
+// materials, studio lighting) with the path tracer — only drawing differs.
+function getQuickRenderer() {
+  if (quickRenderer) return quickRenderer;
+  try {
+    quickRenderer = new WebGLRenderer({ antialias: true, alpha: false, powerPreference: 'high-performance' });
+    quickRenderer.toneMapping = ACESFilmicToneMapping;
+    quickRenderer.outputColorSpace = SRGBColorSpace;
+    const canvas = quickRenderer.domElement;
+    canvas.className = 'quick-canvas';
+    canvas.hidden = true;
+    // Clicks and drags go through to the main canvas, where the orbit controls live
+    canvas.style.pointerEvents = 'none';
+    canvas.addEventListener('webglcontextlost', (e) => {
+      e.preventDefault();
+      disableQuickPreview();
+    });
+    ui.stage.appendChild(canvas);
+  } catch (err) {
+    console.warn('WebGL quick preview unavailable, using the path traced preview:', err);
+    quickRenderer = null;
+  }
+  return quickRenderer;
+}
+
+function disableQuickPreview() {
+  rasterPreviewOk = false;
+  if (quickRenderer) quickRenderer.domElement.hidden = true;
+  if (sceneReady) {
+    pathTracer.updateTransforms();
+    pathTracer.updateCamera();
+  }
+}
+
+// Lays the quick canvas exactly over the main canvas, at the same size.
+function syncQuickCanvas() {
+  if (!quickRenderer) return;
+  const canvas = quickRenderer.domElement;
+  canvas.hidden = !usingRasterPreview();
+  if (canvas.hidden) return;
+  const main = renderer.domElement;
+  const w = main.clientWidth;
+  const h = main.clientHeight;
+  quickRenderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+  quickRenderer.setSize(w, h); // also sets the CSS size
+  canvas.style.left = `${main.offsetLeft}px`;
+  canvas.style.top = `${main.offsetTop}px`;
 }
 
 // ---------------------------------------------------------------------------
-// Canvas size: preview fits the stage, renders use the chosen output size
+// Canvas size: the preview has the output image's shape (so what you frame is
+// what you get), fitted to the stage; renders use the exact output size.
 // ---------------------------------------------------------------------------
 
 let fixedOutput = null; // [w, h] during a batch, null while previewing
@@ -737,9 +886,16 @@ function applyCanvasSize() {
   const canvas = renderer.domElement;
 
   if (!fixedOutput) {
+    const [ow, oh] = SIZES[state.size].size;
+    // While placing a camera the toolbar sits under the frame, not over it
+    const reserve = state.cameraMode && !ui.camToolbar.hidden ? ui.camToolbar.offsetHeight + 16 : 0;
+    ui.stage.style.paddingBottom = reserve ? `${reserve}px` : '';
+    const fit = Math.min((rect.width - 24) / ow, (rect.height - reserve - 24) / oh);
+    const cw = Math.max(2, Math.floor(ow * fit));
+    const ch = Math.max(2, Math.floor(oh * fit));
     renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, PREVIEW_MAX_PIXEL_RATIO));
-    renderer.setSize(rect.width, rect.height);
-    camera.aspect = rect.width / rect.height;
+    renderer.setSize(cw, ch); // also sets the CSS size
+    camera.aspect = ow / oh;
   } else {
     const [w, h] = fixedOutput;
     renderer.setPixelRatio(1);
@@ -750,10 +906,11 @@ function applyCanvasSize() {
     camera.aspect = w / h;
   }
   camera.updateProjectionMatrix();
+  syncQuickCanvas();
 
   if (!framing) return;
   if (!state.batch && state.previewView) applyView(state.previewView);
-  else if (sceneReady) pathTracer.updateCamera();
+  else if (sceneReady && !usingRasterPreview()) pathTracer.updateCamera();
 }
 
 // ---------------------------------------------------------------------------
@@ -761,7 +918,13 @@ function applyCanvasSize() {
 // ---------------------------------------------------------------------------
 
 function selectedInOrder() {
-  return VIEW_ORDER.filter((key) => state.selected.has(key));
+  return allShotKeys().filter((key) => state.selected.has(key));
+}
+
+// File-name number: 01–07 for the fixed angles, c1, c2… for your cameras
+function shotIndex(key) {
+  if (VIEWS[key]) return String(VIEW_ORDER.indexOf(key) + 1).padStart(2, '0');
+  return `c${state.customCameras.findIndex((c) => c.id === key) + 1}`;
 }
 
 function waitForCapture(batch) {
@@ -777,9 +940,10 @@ function waitForCapture(batch) {
 
 let wakeLock = null;
 
-async function startBatch() {
-  const keys = selectedInOrder();
-  if (!keys.length || !sceneReady || state.batch) return;
+// keysOverride: render just these shots (used by "Save & render")
+async function startBatch(keysOverride = null) {
+  const keys = (Array.isArray(keysOverride) ? keysOverride : selectedInOrder()).filter(isShot);
+  if (!keys.length || !sceneReady || state.batch || state.cameraMode) return;
 
   const [w, h] = SIZES[state.size].size;
   const batch = { cancelled: false, results: [], abortCapture: null, startedAt: performance.now() };
@@ -793,6 +957,7 @@ async function startBatch() {
   ui.cancelBtn.hidden = false;
   ui.cancelBtn.disabled = false;
   ui.replaceBtn.disabled = true;
+  ui.addCameraBtn.disabled = true;
   showResults(keys);
 
   try {
@@ -811,10 +976,10 @@ async function startBatch() {
     batch.current = { key, index: i, total: keys.length, startedAt: performance.now() };
     setResultState(key, 'rendering', 'Rendering…');
     ui.angleBadge.hidden = false;
-    ui.angleBadge.textContent = `${i + 1} / ${keys.length} · ${VIEWS[key].label}`;
+    ui.angleBadge.textContent = `${i + 1} / ${keys.length} · ${shotLabel(key)}`;
     markAngleRow(key);
 
-    setCamera(computeViewCamera(key, camera, framing));
+    setCamera(shotCamera(key));
 
     let blob;
     try {
@@ -826,11 +991,10 @@ async function startBatch() {
       continue;
     }
 
-    const index = String(VIEW_ORDER.indexOf(key) + 1).padStart(2, '0');
-    const filename = `${slug}-${index}-${slugify(VIEWS[key].label)}-${w}x${h}.png`;
+    const filename = `${slug}-${shotIndex(key)}-${slugify(shotLabel(key), 'camera')}-${w}x${h}.png`;
     batch.results.push({ key, filename, blob });
     setResultDone(key, filename, blob);
-    setStatus(`Saved ${VIEWS[key].label} · ${i + 1} of ${keys.length}`, (i + 1) / keys.length);
+    setStatus(`Saved ${shotLabel(key)} · ${i + 1} of ${keys.length}`, (i + 1) / keys.length);
     postToHost('render-progress', { done: batch.results.length, total: keys.length, angle: key });
 
     if (state.delivery === 'files') downloadBlob(blob, filename);
@@ -855,7 +1019,7 @@ function finishBatch(cancelled, done, total) {
   wakeLock?.release?.().catch(() => {});
   wakeLock = null;
 
-  for (const row of ui.angleList.querySelectorAll('.angle')) row.classList.remove('previewing');
+  for (const row of allRows()) row.classList.remove('previewing');
   for (const [key, el] of resultEls) {
     if (el.dataset.state === 'queued' || el.dataset.state === 'rendering') setResultState(key, 'skipped', 'Skipped');
   }
@@ -863,6 +1027,7 @@ function finishBatch(cancelled, done, total) {
   ui.cancelBtn.hidden = true;
   ui.renderBtn.hidden = false;
   ui.replaceBtn.disabled = false;
+  ui.addCameraBtn.disabled = false;
   ui.zipAll.hidden = done < 1;
   setControlsEnabled(true);
 
@@ -892,7 +1057,7 @@ function cancelBatch() {
 }
 
 function markAngleRow(key) {
-  for (const row of ui.angleList.querySelectorAll('.angle')) {
+  for (const row of allRows()) {
     row.classList.toggle('previewing', row.dataset.view === key);
   }
 }
@@ -926,7 +1091,7 @@ function showResults(keys) {
     li.innerHTML = `
       <div class="result-thumb"><div class="result-state">Queued</div></div>
       <div class="result-meta"><span></span></div>`;
-    li.querySelector('.result-meta span').textContent = VIEWS[key].label;
+    li.querySelector('.result-meta span').textContent = shotLabel(key);
     ui.results.appendChild(li);
     resultEls.set(key, li);
   }
@@ -950,7 +1115,7 @@ function setResultDone(key, filename, blob) {
   const thumb = li.querySelector('.result-thumb');
   thumb.textContent = '';
   const img = document.createElement('img');
-  img.alt = `${VIEWS[key].label} render`;
+  img.alt = `${shotLabel(key)} render`;
   img.src = URL.createObjectURL(blob);
   thumb.appendChild(img);
 
@@ -969,6 +1134,7 @@ function setResultDone(key, filename, blob) {
 // ---------------------------------------------------------------------------
 
 function onTracerProgress({ stage: phase, progress, samples }) {
+  if (usingRasterPreview()) return;
   const batch = state.batch;
   if (phase === 'building') {
     setOverlay('Preparing the scene…', 'Building acceleration structures', progress ?? 0);
@@ -985,7 +1151,7 @@ function onTracerProgress({ stage: phase, progress, samples }) {
     if (batch?.current) {
       const { index, total, key } = batch.current;
       const fraction = (index + avg / target) / total;
-      setStatus(`Rendering ${index + 1} of ${total} · ${VIEWS[key].label} · ${Math.floor(avg)}/${target}`, fraction);
+      setStatus(`Rendering ${index + 1} of ${total} · ${shotLabel(key)} · ${Math.floor(avg)}/${target}`, fraction);
       ui.statusTime.textContent = formatSeconds(performance.now() - batch.startedAt);
       setResultState(key, 'rendering', `${Math.round((avg / target) * 100)}%`);
     } else {
@@ -995,7 +1161,7 @@ function onTracerProgress({ stage: phase, progress, samples }) {
   } else if (phase === 'denoising') {
     if (!batch && holdStatus) return;
     if (batch?.current) {
-      setStatus(`Denoising ${batch.current.index + 1} of ${batch.current.total} · ${VIEWS[batch.current.key].label}`, (batch.current.index + 1) / batch.current.total);
+      setStatus(`Denoising ${batch.current.index + 1} of ${batch.current.total} · ${shotLabel(batch.current.key)}`, (batch.current.index + 1) / batch.current.total);
       setResultState(batch.current.key, 'rendering', 'Denoising…');
     } else {
       setStatus('Denoising preview…', 1);
@@ -1004,6 +1170,7 @@ function onTracerProgress({ stage: phase, progress, samples }) {
 }
 
 function onTracerComplete() {
+  if (state.cameraMode) return;
   if (state.batch && pendingCapture) {
     captureNow = true; // captured right after this renderSample() call
     return;
@@ -1107,6 +1274,7 @@ function buildPanel() {
   ui.sizeSelect.value = state.size;
   ui.sizeSelect.addEventListener('change', () => {
     state.size = ui.sizeSelect.value;
+    applyCanvasSize(); // the preview takes the new image shape
     updateRenderButton();
   });
 
@@ -1152,7 +1320,31 @@ function buildPanel() {
   });
   updateDeliveryCaption();
 
-  ui.renderBtn.addEventListener('click', startBatch);
+  ui.renderBtn.addEventListener('click', () => startBatch());
+
+  // Add camera
+  ui.addCameraBtn.addEventListener('click', enterCameraMode);
+  ui.camCancel.addEventListener('click', () => exitCameraMode({ restore: true }));
+  ui.camSave.addEventListener('click', () => saveCustomCamera({ render: false }));
+  ui.camSaveRender.addEventListener('click', () => saveCustomCamera({ render: true }));
+  ui.camLens.min = String(LENS_LIMITS[0]);
+  ui.camLens.max = String(LENS_LIMITS[1]);
+  ui.camLens.addEventListener('input', () => {
+    const lens = clamp(parseInt(ui.camLens.value, 10) || 50, ...LENS_LIMITS);
+    camera.fov = fovFromLens(lens);
+    camera.updateProjectionMatrix();
+    ui.camLensValue.textContent = `${lens} mm`;
+    if (state.previewView) setPreviewView(null);
+    afterCameraMoved();
+  });
+  document.addEventListener('keydown', (e) => {
+    if (!state.cameraMode) return;
+    if (e.key === 'Escape') exitCameraMode({ restore: true });
+    // Enter saves — unless a button or text field has focus (they handle Enter themselves)
+    const t = e.target;
+    const ownsEnter = t instanceof HTMLButtonElement || (t instanceof HTMLInputElement && t.type === 'text');
+    if (e.key === 'Enter' && !ownsEnter) saveCustomCamera({ render: false });
+  });
   ui.cancelBtn.addEventListener('click', cancelBatch);
   ui.zipAll.addEventListener('click', () => {
     if (lastResults.length) downloadZip(lastResults, `${slugify(state.modelName)}-renders.zip`);
@@ -1197,8 +1389,8 @@ function syncPressed(container, attr, value) {
 }
 
 function setAllSelected(on) {
-  state.selected = new Set(on ? VIEW_ORDER : []);
-  for (const row of ui.angleList.querySelectorAll('.angle')) {
+  state.selected = new Set(on ? allShotKeys() : []);
+  for (const row of allRows()) {
     const cb = row.querySelector('input');
     cb.checked = on;
     row.classList.toggle('selected', on);
@@ -1216,13 +1408,14 @@ function updateDeliveryCaption() {
 function updateRenderButton() {
   const n = state.selected.size;
   const [w, h] = SIZES[state.size].size;
-  ui.renderBtn.disabled = !n || !sceneReady || !!state.batch;
+  ui.renderBtn.disabled = !n || !sceneReady || !!state.batch || state.cameraMode;
   ui.renderBtn.textContent = n ? `Render ${n} angle${n === 1 ? '' : 's'} · ${w}×${h}` : 'Select angles to render';
 }
 
 function setControlsEnabled(enabled) {
   const elements = [
     ...ui.angleList.querySelectorAll('input, button'),
+    ...ui.customList.querySelectorAll('input, button'),
     ...ui.qualityButtons.querySelectorAll('button'),
     ...ui.backgroundButtons.querySelectorAll('button'),
     ...ui.deliveryButtons.querySelectorAll('button'),
@@ -1231,6 +1424,7 @@ function setControlsEnabled(enabled) {
     ui.clear,
   ];
   for (const el of elements) el.disabled = !enabled;
+  ui.addCameraBtn.disabled = !enabled || !sceneReady || state.cameraMode || state.customCameras.length >= MAX_CAMERAS;
   ui.denoise.disabled = !enabled || !denoiseAvailable;
   if (controls) controls.enabled = enabled && sceneReady;
   updateRenderButton();
@@ -1242,7 +1436,7 @@ function applyOptions(options = {}) {
   const angles = parseAngles(options.angles);
   if (angles) {
     state.selected = new Set(angles);
-    for (const row of ui.angleList.querySelectorAll('.angle')) {
+    for (const row of allRows()) {
       const on = state.selected.has(row.dataset.view);
       row.querySelector('input').checked = on;
       row.classList.toggle('selected', on);
@@ -1274,8 +1468,240 @@ function applyOptions(options = {}) {
     syncPressed(ui.deliveryButtons, 'data-delivery', state.delivery);
     updateDeliveryCaption();
   }
+  // Cameras the designer saved earlier: [{ name, position: [x,y,z], target: [x,y,z], lens }]
+  if (Array.isArray(options.cameras) && options.cameras.length) {
+    state.pendingCameras = options.cameras;
+  }
   if (options.autoRender) state.autoRender = true;
   updateRenderButton();
+}
+
+// ---------------------------------------------------------------------------
+// Add camera — the user frames a shot by hand
+// ---------------------------------------------------------------------------
+
+function syncLensSlider() {
+  const lens = clamp(Math.round(lensFromFov(camera.fov)), ...LENS_LIMITS);
+  ui.camLens.value = String(lens);
+  ui.camLensValue.textContent = `${lens} mm`;
+}
+
+function enterCameraMode() {
+  if (!sceneReady || state.batch || state.cameraMode || state.customCameras.length >= MAX_CAMERAS) return;
+  cameraModeReturn = {
+    view: state.previewView,
+    position: camera.position.clone(),
+    target: controls.target.clone(),
+    fov: camera.fov,
+  };
+  state.cameraMode = true;
+  holdStatus = false;
+  rasterPreviewOk = !!getQuickRenderer();
+  document.body.classList.add('camera-mode');
+  ui.camToolbar.hidden = false;
+  applyCanvasSize(); // makes room for the toolbar and lays the quick canvas over the frame
+  // The quick preview doesn't need the path tracer, so show the model even if
+  // its shaders are still compiling
+  hideOverlay();
+  controls.enablePan = true;
+  controls.screenSpacePanning = true;
+  controls.enabled = true;
+  syncLensSlider();
+  setPreviewView(state.previewView);
+  ui.addCameraBtn.disabled = true;
+  ui.status.classList.remove('done', 'failed');
+  setStatus('Add camera — move around the model, then save the shot', 0);
+  ui.statusTime.textContent = '';
+  updateRenderButton();
+}
+
+function exitCameraMode({ restore }) {
+  if (!state.cameraMode) return;
+  state.cameraMode = false;
+  document.body.classList.remove('camera-mode');
+  ui.camToolbar.hidden = true;
+  controls.enablePan = false;
+  if (quickRenderer) quickRenderer.domElement.hidden = true;
+  applyCanvasSize(); // gives the frame its full size back
+
+  if (restore && cameraModeReturn) {
+    camera.fov = cameraModeReturn.fov;
+    camera.updateProjectionMatrix();
+    camera.position.copy(cameraModeReturn.position);
+    controls.target.copy(cameraModeReturn.target);
+    movingCameraInCode = true;
+    controls.update();
+    movingCameraInCode = false;
+    setPreviewView(cameraModeReturn.view);
+  }
+  cameraModeReturn = null;
+
+  // Back to the path traced preview from wherever the camera is now
+  if (sceneReady) {
+    afterCameraMoved();
+    pathTracer.updateTransforms();
+    pathTracer.updateCamera();
+  }
+  setControlsEnabled(!!sceneReady);
+  setStatus('Preview…', 0);
+}
+
+function saveCustomCamera({ render }) {
+  if (!state.cameraMode || !framing) return;
+  const cam = sanitizeCamera(
+    {
+      id: newCameraId(),
+      label: nextCameraLabel(state.customCameras),
+      position: camera.position.toArray(),
+      target: controls.target.toArray(),
+      lens: lensFromFov(camera.fov),
+    },
+    'Camera'
+  );
+  if (!cam) return;
+
+  state.customCameras.push(cam);
+  state.selected.add(cam.id);
+  persistCustomCameras();
+  renderCustomRows();
+  postToHost('camera-added', { camera: publicCamera(cam), cameras: state.customCameras.map(publicCamera) });
+
+  exitCameraMode({ restore: false });
+  setPreviewView(cam.id);
+
+  if (render) {
+    startBatch([cam.id]);
+  } else {
+    holdStatus = true;
+    ui.status.classList.add('done');
+    setStatus(`${cam.label} saved ✓ — it's ticked for the next render`, 1);
+  }
+}
+
+function deleteCustomCamera(id) {
+  const index = state.customCameras.findIndex((c) => c.id === id);
+  if (index < 0 || state.batch) return;
+  state.customCameras.splice(index, 1);
+  state.selected.delete(id);
+  if (state.previewView === id) state.previewView = null;
+  persistCustomCameras();
+  renderCustomRows();
+  postToHost('cameras-changed', { cameras: state.customCameras.map(publicCamera) });
+  updateRenderButton();
+}
+
+function renameCustomCamera(id, label) {
+  const cam = getCustomCamera(id);
+  const clean = String(label || '').trim().slice(0, 40);
+  if (!cam || !clean || clean === cam.label) return;
+  cam.label = clean;
+  persistCustomCameras();
+  postToHost('cameras-changed', { cameras: state.customCameras.map(publicCamera) });
+  if (state.previewView === id) setPreviewView(id);
+}
+
+function cameraStorageKey() {
+  return framing ? storageKey(slugify(state.modelName), framing.size) : null;
+}
+
+function persistCustomCameras() {
+  const key = cameraStorageKey();
+  if (key) saveCameras(key, state.customCameras);
+}
+
+// After a model loads: cameras saved earlier for this model, plus any the designer sent
+function restoreCustomCameras() {
+  const key = cameraStorageKey();
+  const cameras = key ? loadCameras(key) : [];
+  const incoming = state.pendingCameras || [];
+  state.pendingCameras = null;
+
+  for (const raw of incoming) {
+    const cam = sanitizeCamera({ ...raw, id: undefined }, nextCameraLabel(cameras));
+    if (!cam) continue;
+    const duplicate = cameras.find(
+      (c) => c.lens === cam.lens && c.position.every((v, i) => Math.abs(v - cam.position[i]) < 1e-3) && c.target.every((v, i) => Math.abs(v - cam.target[i]) < 1e-3)
+    );
+    const use = duplicate || cam;
+    if (!duplicate) cameras.push(cam);
+    state.selected.add(use.id); // cameras the designer sends are ticked
+  }
+  state.customCameras = cameras.slice(0, MAX_CAMERAS);
+  if (incoming.length) persistCustomCameras();
+  renderCustomRows();
+}
+
+function renderCustomRows() {
+  ui.customList.textContent = '';
+  ui.customLabel.hidden = state.customCameras.length === 0;
+
+  state.customCameras.forEach((cam, i) => {
+    const row = document.createElement('div');
+    row.className = 'angle custom';
+    row.dataset.view = cam.id;
+    row.innerHTML = `
+      <input type="checkbox" />
+      <button type="button" class="angle-name"><strong></strong><small></small></button>
+      <span class="angle-tools">
+        <button type="button" class="icon-btn" data-action="rename" aria-label="Rename" title="Rename">✎</button>
+        <button type="button" class="icon-btn" data-action="delete" aria-label="Delete" title="Delete">✕</button>
+      </span>`;
+    const checkbox = row.querySelector('input');
+    checkbox.id = `angle-${cam.id}`;
+    checkbox.setAttribute('aria-label', `Render ${cam.label}`);
+    checkbox.checked = state.selected.has(cam.id);
+    row.classList.toggle('selected', checkbox.checked);
+    row.classList.toggle('previewing', state.previewView === cam.id);
+    row.querySelector('strong').textContent = cam.label;
+    row.querySelector('small').textContent = `Your camera · ${cam.lens} mm lens · C${i + 1}`;
+
+    checkbox.addEventListener('change', () => {
+      if (checkbox.checked) state.selected.add(cam.id);
+      else state.selected.delete(cam.id);
+      row.classList.toggle('selected', checkbox.checked);
+      if (checkbox.checked && sceneReady && !state.batch) applyView(cam.id, { fromUser: true });
+      updateRenderButton();
+    });
+    row.querySelector('.angle-name').addEventListener('click', () => {
+      if (sceneReady && !state.batch) applyView(cam.id, { fromUser: true });
+    });
+    row.querySelector('[data-action="delete"]').addEventListener('click', () => deleteCustomCamera(cam.id));
+    row.querySelector('[data-action="rename"]').addEventListener('click', () => startRename(row, cam));
+
+    ui.customList.appendChild(row);
+  });
+
+  const busy = !sceneReady || !!state.batch || state.cameraMode;
+  for (const el of ui.customList.querySelectorAll('input, button')) el.disabled = !!state.batch || !sceneReady;
+  ui.addCameraBtn.disabled = busy || state.customCameras.length >= MAX_CAMERAS;
+  updateRenderButton();
+}
+
+// Inline rename: the name turns into a text field; Enter or leaving it saves
+function startRename(row, cam) {
+  const nameBtn = row.querySelector('.angle-name');
+  const input = document.createElement('input');
+  input.type = 'text';
+  input.className = 'rename-input';
+  input.value = cam.label;
+  input.maxLength = 40;
+  input.setAttribute('aria-label', 'Camera name');
+  nameBtn.replaceWith(input);
+  input.focus();
+  input.select();
+  let done = false;
+  const finish = (save) => {
+    if (done) return;
+    done = true;
+    if (save) renameCustomCamera(cam.id, input.value);
+    renderCustomRows();
+  };
+  input.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') finish(true);
+    if (e.key === 'Escape') finish(false);
+    e.stopPropagation();
+  });
+  input.addEventListener('blur', () => finish(true));
 }
 
 syncPressed(ui.qualityButtons, 'data-value', state.quality);

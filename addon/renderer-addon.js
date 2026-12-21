@@ -41,11 +41,16 @@ export const ANGLES = ['front', 'back', 'threeQuarter', 'side', 'handCloseup', '
  * @property {'studio'|'white'|'warm'} [background]
  * @property {'files'|'zip'} [delivery]
  * @property {boolean} [autoRender]  Start rendering the pre-ticked angles straight away.
+ * @property {Array<{name?: string, position: number[], target: number[], lens?: number}>} [cameras]
+ *           Your own cameras (e.g. saved from an earlier 'camera-added' event). They appear
+ *           ticked under "Your cameras". Coordinates: metres, origin = centre of the model's
+ *           footprint on the floor, +Y up, +Z out of the front.
  * @property {Array<File|{name: string, data: Blob|ArrayBuffer}>} [resources]
  *           Texture / .bin files that sit next to a .usdc or .gltf (matched by file name).
  *           Not needed for .glb or .usdz — those carry their textures inside.
  * @property {(event: {type: string} & Record<string, any>) => void} [onEvent]
- *           Receives 'model-loaded', 'render-progress', 'renders-complete', 'error', 'closed'.
+ *           Receives 'model-loaded', 'camera-added', 'cameras-changed', 'render-progress',
+ *           'renders-complete', 'error', 'closed'.
  */
 
 /**
@@ -206,7 +211,7 @@ export function addStudioRenderButton(container, getModel, options = {}) {
 
 function pickOptions(o) {
   const out = {};
-  for (const key of ['angles', 'size', 'quality', 'background', 'delivery', 'autoRender']) {
+  for (const key of ['angles', 'cameras', 'size', 'quality', 'background', 'delivery', 'autoRender']) {
     if (o[key] !== undefined) out[key] = o[key];
   }
   return out;

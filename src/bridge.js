@@ -11,6 +11,8 @@
 //                                       background, delivery, autoRender } }
 //   renderer → designer   { source: 'renderer-addon', type: 'model-loaded', name }
 //                         { source: 'renderer-addon', type: 'error', message }
+//                         { source: 'renderer-addon', type: 'camera-added', camera, cameras }
+//                         { source: 'renderer-addon', type: 'cameras-changed', cameras }
 //                         { source: 'renderer-addon', type: 'render-progress', done, total, angle }
 //                         { source: 'renderer-addon', type: 'renders-complete', files: [filename, ...] }
 //

@@ -28,7 +28,22 @@ Built with Vite, three.js `0.187`, [`three-gpu-pathtracer`](https://github.com/g
 - Delivery: separate PNGs (downloaded as each finishes) or one ZIP. Every finished render also has its own **Save** button and a **Download all (ZIP)** button, so nothing is lost if the browser blocks a download.
 - Cancel at any time; the screen is kept awake while rendering; leaving the page mid-render asks for confirmation.
 
-File names look like `sofa-03-3-4-view-2048x2048.png` (model, angle number, angle, size).
+File names look like `sofa-03-3-4-view-2048x2048.png` (model, angle number, angle, size). Your own cameras are named `sofa-c1-camera-1-2048x2048.png`.
+
+### Add camera — frame your own shot
+
+1. Load a model and press **＋ Add camera** (under the angle list).
+2. The model appears straight away in a quick live 3D view, inside a blue frame that has the **exact shape of your output image** (change *Image size* to change the frame).
+3. Move the camera:
+   - **drag** to orbit around the model
+   - **scroll / pinch** to zoom in and out
+   - **right-drag** (or two-finger drag on the trackpad) to move sideways / up / down
+   - **Lens** slider: 18 mm (wide) to 200 mm (tele)
+   - Tip: tap one of the 7 angles first to start from it, then adjust.
+4. Press **Save & render** to path-trace that camera right away (it downloads like the other angles), or **Save camera** to add it to the list for later. *Esc* cancels, *Enter* saves.
+5. Saved cameras appear under **Your cameras** as *Camera 1, Camera 2…* — tick them like the fixed angles, tap to preview, ✎ to rename, ✕ to delete. They're remembered for that model in this browser, and the designer is told about each one (`camera-added` event) so it can store them and send them back next time (`cameras` option).
+
+The quick view is a normal (rasterized) preview so it's instant while you move; the saved camera is rendered with the full path tracer, from exactly the same position, angle and lens.
 
 ### Browser support
 
@@ -133,7 +148,8 @@ The server hosting the model must allow CORS.
 | `autoRender` | `true` → start rendering the given angles immediately | `false` |
 | `mode` | `popup` (new tab) or `modal` (full-screen overlay in the designer) | `popup`, falls back to `modal` if the popup is blocked |
 | `resources` | texture / `.bin` files next to a `.usdc` or `.gltf` (array of `File`, or `{ name, data }`) | — |
-| `onEvent` | callback: `model-loaded`, `render-progress`, `renders-complete`, `error`, `closed` | — |
+| `cameras` | your own cameras, ticked on arrival: `[{ name, position: [x,y,z], target: [x,y,z], lens }]` — metres, origin = centre of the model's footprint on the floor, +Y up, +Z out of the front | — |
+| `onEvent` | callback: `model-loaded`, `camera-added` `{camera, cameras}`, `cameras-changed` `{cameras}`, `render-progress`, `renders-complete`, `error`, `closed` | — |
 
 As URL parameters: `?angles=front,back&size=fhd&quality=ultra&background=white&delivery=zip&autoRender=1`.
 
@@ -146,7 +162,8 @@ Open `RENDERER_URL?embed=1`, then:
 ```
 renderer → designer  { source: 'renderer-addon', type: 'ready', version: 1 }
 designer → renderer  { source: 'renderer-addon', type: 'load-model', buffer: ArrayBuffer, name, options }
-renderer → designer  model-loaded | render-progress {done,total,angle} | renders-complete {files,cancelled} | error {message} | close
+renderer → designer  model-loaded | camera-added {camera,cameras} | cameras-changed {cameras}
+                     | render-progress {done,total,angle} | renders-complete {files,cancelled} | error {message} | close
 ```
 
 ---
@@ -171,6 +188,7 @@ renderer-add-on/
 │   ├── style.css
 │   └── render/
 │       ├── views.js           The 7 camera angles + framing math
+│       ├── customCameras.js   "Add camera" cameras: validation + saving per model
 │       ├── modelLoader.js     GLB / glTF / USDC / USDZ / USDA loading (format sniffed from bytes)
 │       ├── download.js        PNG + ZIP downloads
 │       └── Backdrop.js        Seamless studio cyclorama
@@ -187,4 +205,5 @@ renderer-add-on/
 - **"This .gltf needs its other files"** — export as `.glb` (single file), or drop the `.gltf` together with its `.bin` and textures.
 - **"N textures not found"** (common with `.usdc`) — drop the `.usdc` together with its texture files / folder, or export `.usdz`.
 - **Render looks too dark / bright** — use the *Brightness* slider; it applies instantly without re-rendering.
+- **Add camera view is blank or grey** — the quick view needs WebGL; if it can't start, the path-traced preview is used instead (noisier while moving, but the saved camera is identical).
 - **Very slow** — choose *Draft* quality and *1024 × 1024* to check angles, then render the final set at *High*.
