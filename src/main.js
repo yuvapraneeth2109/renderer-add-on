@@ -24,6 +24,7 @@ import {
   Group,
   MathUtils,
   PerspectiveCamera,
+  Quaternion,
   Scene,
   Sphere,
   Vector3,
@@ -552,10 +553,30 @@ function disposeObject(root) {
   for (const tex of textures) tex.dispose();
 }
 
-// Path tracers are strict about a few material settings that rasterizers forgive.
+// Path tracers are strict about a few things rasterizers forgive.
 function prepareMaterials(root) {
+  // Parts scaled (almost) to zero are "switched off" — e.g. the other pose of an
+  // animated footrest. They're hidden so they neither reach the path tracer nor
+  // stretch the framing. "Almost zero" is relative to the model's own scale, so
+  // files in centimetres (scale 0.01) work too.
+  root.updateMatrixWorld(true);
+  const pos = new Vector3();
+  const quat = new Quaternion();
+  const scale = new Vector3();
+  const meshScales = new Map();
   root.traverse((obj) => {
     if (!obj.isMesh) return;
+    obj.matrixWorld.decompose(pos, quat, scale);
+    meshScales.set(obj, Math.max(Math.abs(scale.x), Math.abs(scale.y), Math.abs(scale.z)));
+  });
+  const largest = Math.max(0, ...meshScales.values());
+
+  root.traverse((obj) => {
+    if (!obj.isMesh) return;
+    if (meshScales.get(obj) < largest * 0.005) {
+      obj.visible = false;
+      return;
+    }
     // Skinned / morphed meshes are traced in their bind pose; make sure it's current.
     obj.frustumCulled = false;
     const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
@@ -809,6 +830,7 @@ async function startBatch() {
     const filename = `${slug}-${index}-${slugify(VIEWS[key].label)}-${w}x${h}.png`;
     batch.results.push({ key, filename, blob });
     setResultDone(key, filename, blob);
+    setStatus(`Saved ${VIEWS[key].label} · ${i + 1} of ${keys.length}`, (i + 1) / keys.length);
     postToHost('render-progress', { done: batch.results.length, total: keys.length, angle: key });
 
     if (state.delivery === 'files') downloadBlob(blob, filename);

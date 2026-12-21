@@ -186,6 +186,5 @@ renderer-add-on/
 - **Only the first PNG downloaded** — Chrome asks "This site is trying to download multiple files": click **Allow**, or switch *Download as* to **One ZIP**. Every render also has a **Save** button.
 - **"This .gltf needs its other files"** — export as `.glb` (single file), or drop the `.gltf` together with its `.bin` and textures.
 - **"N textures not found"** (common with `.usdc`) — drop the `.usdc` together with its texture files / folder, or export `.usdz`.
-- **USD sofa shows both footrest positions** — three.js' USD loader doesn't play USD animation, so a file that stores closed + open parts and switches them with animation shows both. Export that pose as its own file, or use the `.glb`.
 - **Render looks too dark / bright** — use the *Brightness* slider; it applies instantly without re-rendering.
 - **Very slow** — choose *Draft* quality and *1024 × 1024* to check angles, then render the final set at *High*.
