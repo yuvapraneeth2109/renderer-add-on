@@ -1,0 +1,187 @@
+# Studio Render — renderer add-on for the 3D designer
+
+Photoreal, **path-traced** product renders of any **GLB / glTF / USDC / USDZ / USDA** model, from **7 fixed camera angles**. The user ticks the angles they want, presses **Render**, and gets one PNG per angle (or one ZIP).
+
+Built with Vite, three.js `0.187`, [`three-gpu-pathtracer`](https://github.com/gkjohnson/three-gpu-pathtracer) (WebGPU) and the OIDN AI denoiser — the same renderer stack as the amazon-3d-store Studio Render page, packaged as a standalone add-on any designer can open.
+
+---
+
+## What it does
+
+| # | Angle | Shot |
+|---|-------|------|
+| 1 | Front | Straight on, at eye level |
+| 2 | Back | From behind |
+| 3 | 3/4 view | Front-left angle — the hero shot |
+| 4 | Side profile | From the right, shows the depth |
+| 5 | Hand closeup | Armrest detail from above (the arm's top surface is found automatically by ray casting) |
+| 6 | Left closeup | Detail of the left side |
+| 7 | Right closeup | Detail of the right side |
+
+- Full shots are framed **tightly** with the real perspective projection of the model's box, so every model — tall, wide, tiny or huge — fills the frame the same way.
+- The model is auto-centred, stood on the floor and placed on a **seamless studio cyclorama** that turns with the camera, so every angle (including the back) has a clean background.
+- Units and up-axis are handled: USD files in centimetres or Z-up load correctly.
+- Output sizes: 2048² (default), 1024², 1920×1080, 1600×2000, 4K, or any custom size via `?size=1200x900`.
+- Quality: Draft (64 spp), High (384 spp), Ultra (1024 spp) + AI denoise.
+- Backgrounds: Studio grey, White, Warm.
+- Delivery: separate PNGs (downloaded as each finishes) or one ZIP. Every finished render also has its own **Save** button and a **Download all (ZIP)** button, so nothing is lost if the browser blocks a download.
+- Cancel at any time; the screen is kept awake while rendering; leaving the page mid-render asks for confirmation.
+
+File names look like `sofa-03-3-4-view-2048x2048.png` (model, angle number, angle, size).
+
+### Browser support
+
+The path tracer needs **WebGPU**: Chrome / Edge (Mac, Windows, Android) or Safari on macOS 26 / iOS 26+. On a MacBook Pro M1, Chrome is the fastest.
+Keep the tab **visible** while rendering — browsers pause GPU work in hidden tabs.
+
+---
+
+## Run it on your Mac (baby steps)
+
+1. Open **Terminal** (Cmd + Space → type `Terminal` → Enter).
+2. Check Node is installed:
+   ```bash
+   node -v
+   ```
+   You need **v20 or newer**. If it says "command not found", install the LTS from https://nodejs.org and reopen Terminal.
+3. Clone the repo and open it in VS Code:
+   ```bash
+   cd ~/Desktop
+   git clone https://github.com/yuvapraneeth2109/renderer-add-on.git
+   cd renderer-add-on
+   code .
+   ```
+   (If `code` isn't found: in VS Code press Cmd + Shift + P → "Shell Command: Install 'code' command in PATH".)
+4. In VS Code open the terminal (Ctrl + `) and install:
+   ```bash
+   npm install
+   ```
+5. Start it:
+   ```bash
+   npm run dev
+   ```
+6. Open **http://localhost:5180** in Chrome. Drop a `.glb` or `.usdc` file on the page.
+7. Wait for **"Preview ready ✓"**, tick the angles you want, press **Render N angles**. The first render compiles shaders (up to a minute), later ones start immediately.
+8. The integration demo (a mini designer that opens the add-on) is at **http://localhost:5180/demo.html**.
+
+## Deploy to Vercel
+
+1. Go to https://vercel.com/new → **Import** `yuvapraneeth2109/renderer-add-on`.
+2. Framework preset: **Vite** (auto-detected). Build command `npm run build`, output `dist`. Click **Deploy**.
+3. Optional: in **Settings → Environment Variables** add `VITE_ALLOWED_ORIGINS` = your designer's address(es), comma separated (e.g. `https://designer.yourdomain.com,http://localhost:5173`). This makes the renderer accept models only from those sites. Redeploy after adding it.
+4. Your renderer URL is the Vercel address, e.g. `https://renderer-add-on.vercel.app/`.
+
+---
+
+## Add it to the 3D designer
+
+Same idea as the earlier Render button: the designer gets a **Studio Render** button that opens this renderer with the current model.
+
+### Option A — send the file the user uploaded (GLB or USDC)
+
+1. Copy `addon/renderer-addon.js` into the designer (e.g. `src/addons/renderer-addon.js`).
+2. Where you keep the model the user added (the `File` from the upload input):
+   ```js
+   import { openStudioRender } from './addons/renderer-addon.js';
+
+   const RENDERER_URL = 'https://renderer-add-on.vercel.app/'; // your Vercel URL
+
+   renderButton.addEventListener('click', () => {
+     openStudioRender(currentModelFile, {   // File, Blob, ArrayBuffer or a URL string
+       rendererUrl: RENDERER_URL,
+       name: currentModelFile.name,
+     });
+   });
+   ```
+   Call `openStudioRender` **directly inside the click handler** — browsers only allow new tabs opened by a click.
+
+### Option B — send the live scene (keeps colour / material edits)
+
+If the designer is built on three.js and the user has changed colours or materials, send what they see:
+
+```js
+import { openStudioRender } from './addons/renderer-addon.js';
+import { exportObjectAsGLB } from './addons/renderer-addon-three.js';
+
+renderButton.addEventListener('click', () => {
+  openStudioRender(() => exportObjectAsGLB(productGroup), {
+    rendererUrl: RENDERER_URL,
+    name: 'my-design.glb',
+  });
+});
+```
+
+Pass only the product group — not lights, grids or floors; the renderer brings its own studio.
+
+### Option C — a plain link (model already hosted)
+
+```
+https://renderer-add-on.vercel.app/?model=https://cdn.example.com/sofa.glb&name=Sofa
+```
+The server hosting the model must allow CORS.
+
+### Options (all optional, work with A, B and C)
+
+| Option | Values | Default |
+|--------|--------|---------|
+| `angles` | `front, back, threeQuarter, side, handCloseup, leftCloseup, rightCloseup` | none ticked |
+| `size` | `square`, `square1k`, `fhd`, `portrait`, `uhd`, or `"WxH"` | `square` |
+| `quality` | `draft`, `high`, `ultra` | `high` |
+| `background` | `studio`, `white`, `warm` | `studio` |
+| `delivery` | `files`, `zip` | `files` |
+| `autoRender` | `true` → start rendering the given angles immediately | `false` |
+| `mode` | `popup` (new tab) or `modal` (full-screen overlay in the designer) | `popup`, falls back to `modal` if the popup is blocked |
+| `onEvent` | callback: `model-loaded`, `render-progress`, `renders-complete`, `error`, `closed` | — |
+
+As URL parameters: `?angles=front,back&size=fhd&quality=ultra&background=white&delivery=zip&autoRender=1`.
+
+`openStudioRender` returns `{ close(), done }`; `done` resolves with `{ files: [...filenames], cancelled }`.
+
+### Message protocol (if you'd rather not use the helper)
+
+Open `RENDERER_URL?embed=1`, then:
+
+```
+renderer → designer  { source: 'renderer-addon', type: 'ready', version: 1 }
+designer → renderer  { source: 'renderer-addon', type: 'load-model', buffer: ArrayBuffer, name, options }
+renderer → designer  model-loaded | render-progress {done,total,angle} | renders-complete {files,cancelled} | error {message} | close
+```
+
+---
+
+## Changing the angles
+
+All seven are defined in `src/render/views.js` (`VIEWS`). Each has a `rotate` (0 = front, 90 = right, 180 = back), `height` (degrees above the look-at point) and `lens` (mm). Close-ups also have an `anchor` (`arm`, `left`, `right`) and `frame` (how much of the model is in shot, as a fraction of its largest size — smaller = closer).
+
+## Project structure
+
+```
+renderer-add-on/
+├── index.html                 Renderer page
+├── demo.html                  Mini designer showing the integration
+├── addon/
+│   ├── renderer-addon.js      Drop-in client for the designer (no dependencies)
+│   └── renderer-addon-three.js  Optional: export the live three.js scene as GLB
+├── src/
+│   ├── main.js                App: scene, path tracer, preview, batch rendering
+│   ├── bridge.js              postMessage protocol with the designer
+│   ├── demo.js                Demo designer
+│   ├── style.css
+│   └── render/
+│       ├── views.js           The 7 camera angles + framing math
+│       ├── modelLoader.js     GLB / glTF / USDC / USDZ / USDA loading (format sniffed from bytes)
+│       ├── download.js        PNG + ZIP downloads
+│       └── Backdrop.js        Seamless studio cyclorama
+└── public/
+    ├── studio.hdr             Studio lighting
+    ├── denoise/               OIDN denoiser weights (Apache-2.0, see LICENSE file)
+    └── decoders/              Draco + Basis (KTX2) decoders for compressed glTF
+```
+
+## Troubleshooting
+
+- **"Studio Render needs WebGPU"** — update Chrome / Safari. In Safari on older macOS, WebGPU is off by default.
+- **Only the first PNG downloaded** — Chrome asks "This site is trying to download multiple files": click **Allow**, or switch *Download as* to **One ZIP**. Every render also has a **Save** button.
+- **"This .gltf needs its other files"** — export as `.glb` (single file).
+- **Render looks too dark / bright** — use the *Brightness* slider; it applies instantly without re-rendering.
+- **Very slow** — choose *Draft* quality and *1024 × 1024* to check angles, then render the final set at *High*.

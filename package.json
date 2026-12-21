@@ -1,0 +1,21 @@
+{
+  "name": "renderer-add-on",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview"
+  },
+  "dependencies": {
+    "fflate": "0.8.2",
+    "oidn-webgpu": "0.7.1",
+    "three": "0.187.0",
+    "three-gpu-pathtracer": "0.0.31",
+    "three-mesh-bvh": "0.10.1"
+  },
+  "devDependencies": {
+    "vite": "^8.2.0"
+  }
+}

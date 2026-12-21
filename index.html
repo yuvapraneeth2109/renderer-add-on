@@ -1,0 +1,135 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <meta name="description" content="Path-traced studio renders of any GLB or USDC model, from seven camera angles." />
+    <title>Studio Render</title>
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="stylesheet" href="/src/style.css" />
+  </head>
+  <body>
+    <div class="app">
+      <header class="topbar">
+        <button class="btn-back" id="back-btn" type="button" hidden>← Back to designer</button>
+        <div class="title-wrap">
+          <div class="eyebrow">Studio Render · Path traced</div>
+          <h1 id="model-title">No model loaded</h1>
+        </div>
+        <button class="btn-ghost" id="replace-btn" type="button" hidden>Load another model</button>
+      </header>
+
+      <main class="stage" id="stage">
+        <!-- Empty state: pick or drop a model -->
+        <div class="dropzone" id="dropzone">
+          <div class="drop-card">
+            <div class="drop-icon" aria-hidden="true">
+              <svg width="44" height="44" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2 3 7v10l9 5 9-5V7z"/><path d="m3 7 9 5 9-5"/><path d="M12 12v10"/></svg>
+            </div>
+            <div class="drop-title">Drop a 3D model here</div>
+            <div class="drop-detail">GLB, glTF, USDC, USDZ or USDA</div>
+            <label class="btn btn-primary drop-btn">
+              Choose file
+              <input type="file" id="file-input" accept=".glb,.gltf,.usdc,.usdz,.usda,.usd" hidden />
+            </label>
+          </div>
+        </div>
+
+        <div class="overlay hidden" id="overlay">
+          <div class="spinner"></div>
+          <div class="overlay-title" id="overlay-title">Loading…</div>
+          <div class="overlay-detail" id="overlay-detail"></div>
+          <div class="overlay-bar"><span id="overlay-bar-fill"></span></div>
+          <div class="overlay-actions" id="overlay-actions">
+            <button class="btn btn-primary" id="overlay-retry" type="button">Load a different file</button>
+          </div>
+        </div>
+
+        <div class="drag-hint" id="drag-hint">Drop to load this model</div>
+        <div class="angle-badge" id="angle-badge" hidden></div>
+      </main>
+
+      <aside class="panel" id="panel">
+        <div class="status" id="status">
+          <div class="status-row">
+            <span id="status-text">Waiting for a model</span>
+            <span id="status-time"></span>
+          </div>
+          <div class="progress"><span id="progress-fill"></span></div>
+        </div>
+
+        <section>
+          <div class="section-label">
+            Camera angles
+            <span class="label-actions">
+              <button type="button" class="link-btn" id="select-all-btn">Select all</button>
+              <button type="button" class="link-btn" id="clear-btn">Clear</button>
+            </span>
+          </div>
+          <div class="angle-list" id="angle-list"></div>
+          <div class="caption">Tick the angles you want. Each ticked angle is rendered and downloaded as its own PNG. Tap a name to preview it.</div>
+        </section>
+
+        <section>
+          <div class="section-label">Image size</div>
+          <select id="size-select"></select>
+        </section>
+
+        <section>
+          <div class="section-label">Quality</div>
+          <div class="segmented" id="quality-buttons"></div>
+          <div class="caption" id="quality-caption"></div>
+        </section>
+
+        <section>
+          <div class="section-label">Background</div>
+          <div class="segmented" id="background-buttons"></div>
+        </section>
+
+        <section>
+          <div class="section-label">
+            Brightness
+            <output id="exposure-value">1.00</output>
+          </div>
+          <input type="range" id="exposure" min="0.4" max="2.5" step="0.05" value="1" />
+        </section>
+
+        <label class="toggle-row">
+          <div>
+            AI denoise
+            <small>Removes leftover grain when each render finishes</small>
+          </div>
+          <div class="switch">
+            <input type="checkbox" id="denoise-toggle" checked />
+            <span></span>
+          </div>
+        </label>
+
+        <section>
+          <div class="section-label">Download as</div>
+          <div class="segmented" id="delivery-buttons">
+            <button type="button" data-delivery="files" aria-pressed="true">Separate PNGs</button>
+            <button type="button" data-delivery="zip" aria-pressed="false">One ZIP</button>
+          </div>
+          <div class="caption" id="delivery-caption"></div>
+        </section>
+
+        <div class="actions">
+          <button class="btn btn-primary" id="render-btn" type="button" disabled>Select angles to render</button>
+          <button class="btn btn-secondary" id="cancel-btn" type="button" hidden>Cancel</button>
+          <p class="hint" id="render-hint">Keep this tab open and visible while it renders.</p>
+        </div>
+
+        <section id="results-section" hidden>
+          <div class="section-label">
+            Renders
+            <button type="button" class="link-btn" id="zip-all-btn" hidden>Download all (ZIP)</button>
+          </div>
+          <ul class="results" id="results"></ul>
+        </section>
+      </aside>
+    </div>
+
+    <script type="module" src="/src/main.js"></script>
+  </body>
+</html>
