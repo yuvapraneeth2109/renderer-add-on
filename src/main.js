@@ -145,6 +145,7 @@ const state = {
   customCameras: [], // cameras placed with "Add camera" (see render/customCameras.js)
   pendingCameras: null, // cameras sent by the designer before the model finished loading
   cameraMode: false, // true while the user is placing a new camera
+  camMove: 'orbit', // while placing: 'orbit' (circle the model's centre) or 'free' (can also pan)
 };
 
 // ---------------------------------------------------------------------------
@@ -175,6 +176,21 @@ const ui = {
   customLabel: $('custom-label'),
   addCameraBtn: $('add-camera-btn'),
   camToolbar: $('cam-toolbar'),
+  camPanel: $('cam-panel'),
+  camModeButtons: $('cam-mode-buttons'),
+  camModeCaption: $('cam-mode-caption'),
+  camHintText: $('cam-hint-text'),
+  camAngle: $('cam-angle'),
+  camAngleNum: $('cam-angle-num'),
+  camElev: $('cam-elev'),
+  camElevNum: $('cam-elev-num'),
+  camDist: $('cam-dist'),
+  camDistNum: $('cam-dist-num'),
+  camPos: { x: $('cam-pos-x'), y: $('cam-pos-y'), z: $('cam-pos-z') },
+  camTgt: { x: $('cam-tgt-x'), y: $('cam-tgt-y'), z: $('cam-tgt-z') },
+  camTargetGroup: $('cam-target-group'),
+  camTargetNote: $('cam-target-note'),
+  camRecenter: $('cam-recenter'),
   camLens: $('cam-lens'),
   camLensValue: $('cam-lens-value'),
   camCancel: $('cam-cancel'),
@@ -208,13 +224,17 @@ let modelRoot = null;
 let backdropPivot = null;
 let backdrop = null;
 let framing = null; // { box, size, radius, anchors, minDistance, maxDistance }
-let sceneReady = false;
+let sceneReady = false; // the model is placed and shown in the 3D view
+let tracerReady = false; // the path tracer has the scene (BVH built) — needed only to render
+let tracerPromise = null; // in-flight preparation of the path tracer
+let quickDirty = true; // the 3D view needs redrawing
+let lastQuickDraw = 0;
 let movingCameraInCode = false;
 let gpuReady = null; // Promise that resolves once the renderer is set up
 let denoiseAvailable = true;
 let holdStatus = false; // keeps the 'Done' message up until the user does something
-let rasterPreviewOk = true; // the quick (non path traced) preview used while placing a camera
-let quickRenderer = null; // WebGL renderer for that preview, on its own canvas over the frame
+let rasterPreviewOk = true; // the 3D view (plain WebGL) works on this device
+let quickRenderer = null; // WebGL renderer for the 3D view, on its own canvas over the frame
 let cameraModeReturn = null; // where the camera was before "Add camera", for Cancel
 
 // Capture handshake: the 'complete' event fires inside renderSample(), and
@@ -347,23 +367,33 @@ async function isWebGPUAvailable() {
   }
 }
 
-function animate() {
+function animate(time = performance.now()) {
   if (!sceneReady) return;
 
-  // Placing a camera: a plain rasterized (WebGL) view of the model on its own
-  // canvas, instant and sharp while orbiting. The path tracer is left alone
-  // underneath; the saved camera is path traced as usual.
+  // Outside a render the page shows only the 3D model: a plain (WebGL) view on
+  // its own canvas, instant and sharp while orbiting. The path tracer does no
+  // work until "Start rendering" is clicked.
   if (usingRasterPreview()) {
-    try {
-      quickRenderer.toneMappingExposure = state.exposure;
-      quickRenderer.render(scene, camera);
-      return;
-    } catch (err) {
-      console.warn('Quick preview failed, using the path traced preview instead:', err);
-      disableQuickPreview();
+    // Redraw when something changed, plus a few times a second so textures
+    // that finish loading late still appear.
+    if (quickDirty || time - lastQuickDraw > 250) {
+      try {
+        quickRenderer.toneMappingExposure = state.exposure;
+        quickRenderer.render(scene, camera);
+        quickDirty = false;
+        lastQuickDraw = time;
+      } catch (err) {
+        console.warn('3D view failed, falling back to the path traced preview:', err);
+        disableQuickPreview();
+      }
     }
+    return;
   }
 
+  // Path tracing: during a render — or as the preview only on devices where
+  // the WebGL 3D view can't run.
+  if (!tracerReady) return;
+  if (!state.batch && rasterPreviewOk) return;
   pathTracer.renderSample();
 
   if (captureNow && pendingCapture) {
@@ -503,6 +533,10 @@ async function loadModel(buffer, name, { baseUrl = '', displayName = null, resou
   holdStatus = false;
   if (state.cameraMode) exitCameraMode({ restore: false });
   sceneReady = false;
+  // Never change the scene while the path tracer is still reading it
+  if (tracerPromise) await tracerPromise.catch(() => {});
+  tracerReady = false;
+  tracerPromise = null;
   for (const cam of state.customCameras) state.selected.delete(cam.id);
   state.customCameras = [];
   renderCustomRows();
@@ -533,17 +567,28 @@ async function loadModel(buffer, name, { baseUrl = '', displayName = null, resou
     document.title = `${state.modelName} · Studio Render`;
     restoreCustomCameras();
 
+    getQuickRenderer();
+    if (!rasterPreviewOk || !quickRenderer) {
+      // No WebGL: the path tracer has to be ready before anything can be shown
+      setOverlay('Preparing the scene…', 'Building acceleration structures', 0);
+      await prepareTracer();
+    }
+
+    sceneReady = true;
+    quickDirty = true;
+    renderer.domElement.style.visibility = 'visible';
     usePreviewSize();
     applyView(state.previewView || DEFAULT_PREVIEW_VIEW);
-
-    setOverlay('Preparing the scene…', 'Building acceleration structures', 0);
-    await pathTracer.setScene(scene, camera);
-    sceneReady = true;
-    renderer.domElement.style.visibility = 'visible';
+    hideOverlay();
 
     ui.replaceBtn.hidden = false;
     setControlsEnabled(true);
+    showReadyStatus();
     postToHost('model-loaded', { name: state.modelName });
+
+    // Get the path tracer ready quietly in the background, so the first
+    // render starts sooner. Nothing is rendered until "Start rendering".
+    if (!tracerReady) prepareTracer().catch((err) => console.warn('Renderer preparation failed (will retry on render):', err));
 
     if (state.autoRender && state.selected.size) {
       state.autoRender = false;
@@ -565,6 +610,32 @@ function handleLoadError(err) {
   postToHost('error', { message: `${title}: ${detail}` });
   ui.replaceBtn.hidden = false;
   state.busy = false;
+}
+
+// Hands the scene to the path tracer (builds its acceleration structure).
+// Safe to call repeatedly: concurrent calls share one preparation.
+function prepareTracer() {
+  if (tracerReady) return Promise.resolve();
+  if (tracerPromise) return tracerPromise;
+  const forRoot = modelRoot;
+  tracerPromise = pathTracer
+    .setScene(scene, camera)
+    .then(() => {
+      if (modelRoot !== forRoot) return; // a different model was loaded meanwhile
+      tracerReady = true;
+      if (!state.batch && !holdStatus && sceneReady && !state.cameraMode) showReadyStatus();
+    })
+    .finally(() => {
+      tracerPromise = null;
+    });
+  return tracerPromise;
+}
+
+function showReadyStatus() {
+  ui.status.classList.remove('done', 'failed');
+  const n = state.selected.size;
+  setStatus(n ? `Ready · ${n} angle${n === 1 ? '' : 's'} ticked — click Start rendering` : 'Ready · tick angles or add a camera, then Start rendering', 0);
+  ui.statusTime.textContent = tracerReady ? '' : 'warming up…';
 }
 
 function cleanName(name) {
@@ -762,10 +833,28 @@ function allRows() {
 
 function applyView(key, { fromUser = false } = {}) {
   if (!framing || !isShot(key)) return;
-  if (fromUser) holdStatus = false;
+  if (fromUser && holdStatus) {
+    holdStatus = false;
+    if (!state.cameraMode) showReadyStatus();
+  }
   setCamera(shotCamera(key));
   setPreviewView(key);
-  if (state.cameraMode) syncLensSlider();
+  if (state.cameraMode) {
+    syncLensSlider();
+    if (state.camMove === 'orbit') {
+      const offCentre = controls.target.distanceTo(modelCentre()) > framing.radius * 0.1;
+      if (VIEWS[key]?.kind === 'full' || !offCentre) {
+        // Whole-model angles: same direction, aimed at the centre so Orbit circles it
+        moveCameraTo(camera.position.clone(), modelCentre());
+      } else {
+        // A close-up aims at a detail. Keep that aim by switching to Free move
+        // (Orbit would swing it back to the centre).
+        setCamMove('free', { keepAim: true });
+        ui.camModeCaption.textContent = `Switched to Free move to keep the ${shotLabel(key)} aim. Pick Orbit around model to circle the centre again.`;
+      }
+    }
+    syncCamPanel();
+  }
 }
 
 function setPreviewView(key) {
@@ -775,9 +864,9 @@ function setPreviewView(key) {
   }
   ui.angleBadge.hidden = !framing;
   if (state.cameraMode) {
-    ui.angleBadge.textContent = key ? `Starting from ${shotLabel(key)} · quick preview` : 'Quick preview · the render is path traced';
+    ui.angleBadge.textContent = key ? `Starting from ${shotLabel(key)}` : 'Your camera · 3D view';
   } else {
-    ui.angleBadge.textContent = key ? shotLabel(key) : 'Free view — drag to orbit';
+    ui.angleBadge.textContent = key ? `${shotLabel(key)} · 3D view` : 'Free view · drag to look around';
   }
 }
 
@@ -791,9 +880,13 @@ function onUserMovedCamera() {
     controls.update();
     movingCameraInCode = false;
   }
-  holdStatus = false;
+  if (holdStatus) {
+    holdStatus = false;
+    if (!state.cameraMode && rasterPreviewOk) showReadyStatus();
+  }
   if (state.previewView) setPreviewView(null);
   afterCameraMoved();
+  scheduleCamPanelSync();
 }
 
 function afterCameraMoved() {
@@ -803,14 +896,16 @@ function afterCameraMoved() {
     if (delta > 0.05) {
       backdropPivot.rotation.y = angle;
       backdropPivot.updateMatrixWorld(true);
-      if (sceneReady && !usingRasterPreview()) pathTracer.updateTransforms();
+      if (tracerReady && !usingRasterPreview()) pathTracer.updateTransforms();
     }
   }
-  if (sceneReady && !usingRasterPreview()) pathTracer.updateCamera();
+  quickDirty = true;
+  if (tracerReady && !usingRasterPreview()) pathTracer.updateCamera();
 }
 
+// The 3D view is shown whenever no render is running
 function usingRasterPreview() {
-  return state.cameraMode && rasterPreviewOk && !!quickRenderer;
+  return !state.batch && rasterPreviewOk && !!quickRenderer;
 }
 
 // Created the first time "Add camera" is used. Shares the scene (geometry,
@@ -841,9 +936,12 @@ function getQuickRenderer() {
 function disableQuickPreview() {
   rasterPreviewOk = false;
   if (quickRenderer) quickRenderer.domElement.hidden = true;
-  if (sceneReady) {
+  pathTracer.maxSamples = PREVIEW_MAX_SAMPLES;
+  if (tracerReady) {
     pathTracer.updateTransforms();
     pathTracer.updateCamera();
+  } else if (sceneReady) {
+    prepareTracer().catch((err) => console.error(err));
   }
 }
 
@@ -860,6 +958,7 @@ function syncQuickCanvas() {
   quickRenderer.setSize(w, h); // also sets the CSS size
   canvas.style.left = `${main.offsetLeft}px`;
   canvas.style.top = `${main.offsetTop}px`;
+  quickDirty = true;
 }
 
 // ---------------------------------------------------------------------------
@@ -910,7 +1009,7 @@ function applyCanvasSize() {
 
   if (!framing) return;
   if (!state.batch && state.previewView) applyView(state.previewView);
-  else if (sceneReady && !usingRasterPreview()) pathTracer.updateCamera();
+  else if (tracerReady && !usingRasterPreview()) pathTracer.updateCamera();
 }
 
 // ---------------------------------------------------------------------------
@@ -966,9 +1065,27 @@ async function startBatch(keysOverride = null) {
     wakeLock = null;
   }
 
+  // From here the path tracer takes over the stage
+  useOutputSize([w, h]);
+  if (!tracerReady) {
+    ui.status.classList.remove('done', 'failed');
+    setStatus('Preparing the renderer…', 0);
+    ui.angleBadge.hidden = false;
+    ui.angleBadge.textContent = 'Preparing the renderer…';
+    try {
+      await prepareTracer();
+      if (!tracerReady) await prepareTracer(); // a preparation for an older model just finished
+    } catch (err) {
+      console.error(err);
+      finishBatch(true, 0, keys.length, 'The renderer couldn’t prepare this model. Reload the page and try again.');
+      return;
+    }
+  }
+  // Bring the path tracer up to date with what was changed in the 3D view
+  pathTracer.updateMaterials();
+  pathTracer.updateTransforms();
   pathTracer.maxSamples = QUALITY[state.quality].samples;
   pathTracer.setDenoiser(state.denoise ? denoiser : null);
-  useOutputSize([w, h]);
 
   for (let i = 0; i < keys.length; i++) {
     if (batch.cancelled) break;
@@ -1011,7 +1128,7 @@ async function startBatch(keysOverride = null) {
   postToHost('renders-complete', { files: files.map((f) => f.filename), cancelled });
 }
 
-function finishBatch(cancelled, done, total) {
+function finishBatch(cancelled, done, total, errorMessage = null) {
   const batch = state.batch;
   state.batch = null;
   captureNow = false;
@@ -1033,16 +1150,22 @@ function finishBatch(cancelled, done, total) {
 
   const seconds = (performance.now() - batch.startedAt) / 1000;
   ui.status.classList.toggle('done', !cancelled);
-  if (cancelled) {
+  ui.status.classList.toggle('failed', !!errorMessage);
+  if (errorMessage) {
+    setStatus(errorMessage, 1);
+    postToHost('error', { message: errorMessage });
+  } else if (cancelled) {
     setStatus(`Cancelled · ${done} of ${total} rendered`, done / total);
   } else {
     setStatus(`Done · ${done} render${done === 1 ? '' : 's'} downloaded`, 1);
   }
   ui.statusTime.textContent = formatSeconds(seconds * 1000);
 
-  // Back to the interactive preview (the result message stays until the user acts)
+  // Back to the 3D model (the result message stays until the user acts).
+  // The finished renders are in the list below.
   holdStatus = true;
   pathTracer.maxSamples = PREVIEW_MAX_SAMPLES;
+  quickDirty = true;
   usePreviewSize();
   applyView(state.previewView || DEFAULT_PREVIEW_VIEW);
 }
@@ -1134,16 +1257,23 @@ function setResultDone(key, filename, blob) {
 // ---------------------------------------------------------------------------
 
 function onTracerProgress({ stage: phase, progress, samples }) {
+  // While the 3D view is showing, the path tracer only prepares in the
+  // background — it never takes over the screen or the status
   if (usingRasterPreview()) return;
   const batch = state.batch;
   if (phase === 'building') {
-    setOverlay('Preparing the scene…', 'Building acceleration structures', progress ?? 0);
-    setStatus('Preparing…', progress ?? 0);
+    if (!batch) setOverlay('Preparing the scene…', 'Building acceleration structures', progress ?? 0);
+    setStatus('Preparing the renderer…', progress ?? 0);
   } else if (phase === 'compiling') {
-    setOverlay('Compiling shaders…', 'The first render on a device can take up to a minute. Later renders start much faster.', progress ?? 0);
+    if (batch) {
+      ui.angleBadge.textContent = 'Compiling shaders — first render only, up to a minute';
+    } else {
+      setOverlay('Compiling shaders…', 'The first render on a device can take up to a minute. Later renders start much faster.', progress ?? 0);
+    }
     setStatus('Compiling shaders…', progress ?? 0);
   } else if (phase === 'rendering') {
     hideOverlay();
+    if (batch?.current) ui.angleBadge.textContent = `${batch.current.index + 1} / ${batch.current.total} · ${shotLabel(batch.current.key)}`;
     if (!batch && holdStatus) return;
     ui.status.classList.remove('done', 'failed');
     const target = pathTracer.maxSamples;
@@ -1170,7 +1300,7 @@ function onTracerProgress({ stage: phase, progress, samples }) {
 }
 
 function onTracerComplete() {
-  if (state.cameraMode) return;
+  if (usingRasterPreview()) return;
   if (state.batch && pendingCapture) {
     captureNow = true; // captured right after this renderSample() call
     return;
@@ -1291,9 +1421,10 @@ function buildPanel() {
     scene?.background?.set(color);
     if (backdrop) {
       backdrop.material.color.set(color);
-      if (sceneReady) pathTracer.updateMaterials();
+      if (tracerReady && !usingRasterPreview()) pathTracer.updateMaterials();
     }
-    if (sceneReady) pathTracer.updateEnvironment();
+    if (tracerReady && !usingRasterPreview()) pathTracer.updateEnvironment();
+    quickDirty = true;
   });
 
   // Brightness (tone-mapping exposure — no re-render needed)
@@ -1301,6 +1432,7 @@ function buildPanel() {
     state.exposure = parseFloat(ui.exposure.value);
     ui.exposureValue.textContent = state.exposure.toFixed(2);
     if (renderer) renderer.toneMappingExposure = state.exposure;
+    quickDirty = true;
   });
 
   // Denoise
@@ -1336,15 +1468,17 @@ function buildPanel() {
     ui.camLensValue.textContent = `${lens} mm`;
     if (state.previewView) setPreviewView(null);
     afterCameraMoved();
+    scheduleCamPanelSync();
   });
   document.addEventListener('keydown', (e) => {
     if (!state.cameraMode) return;
     if (e.key === 'Escape') exitCameraMode({ restore: true });
-    // Enter saves — unless a button or text field has focus (they handle Enter themselves)
+    // Enter saves — unless a button or a typing field has focus (they handle Enter themselves)
     const t = e.target;
-    const ownsEnter = t instanceof HTMLButtonElement || (t instanceof HTMLInputElement && t.type === 'text');
+    const ownsEnter = t instanceof HTMLButtonElement || (t instanceof HTMLInputElement && (t.type === 'text' || t.type === 'number'));
     if (e.key === 'Enter' && !ownsEnter) saveCustomCamera({ render: false });
   });
+  buildCamPanel();
   ui.cancelBtn.addEventListener('click', cancelBatch);
   ui.zipAll.addEventListener('click', () => {
     if (lastResults.length) downloadZip(lastResults, `${slugify(state.modelName)}-renders.zip`);
@@ -1407,9 +1541,10 @@ function updateDeliveryCaption() {
 
 function updateRenderButton() {
   const n = state.selected.size;
+  if (sceneReady && !state.batch && !state.cameraMode && !holdStatus && ui.statusText.textContent.startsWith('Ready')) showReadyStatus();
   const [w, h] = SIZES[state.size].size;
   ui.renderBtn.disabled = !n || !sceneReady || !!state.batch || state.cameraMode;
-  ui.renderBtn.textContent = n ? `Render ${n} angle${n === 1 ? '' : 's'} · ${w}×${h}` : 'Select angles to render';
+  ui.renderBtn.textContent = n ? `Start rendering · ${n} angle${n === 1 ? '' : 's'} · ${w}×${h}` : 'Select angles to render';
 }
 
 function setControlsEnabled(enabled) {
@@ -1486,6 +1621,154 @@ function syncLensSlider() {
   ui.camLensValue.textContent = `${lens} mm`;
 }
 
+// --- Orbit / Free move and the coordinate panel ----------------------------
+
+// Centre of the model's bounding box — what Orbit circles around
+function modelCentre() {
+  return framing ? framing.box.getCenter(new Vector3()) : new Vector3();
+}
+
+function setCamMove(mode, { keepAim = false } = {}) {
+  state.camMove = mode === 'free' ? 'free' : 'orbit';
+  syncPressed(ui.camModeButtons, 'data-cam-mode', state.camMove);
+  const orbit = state.camMove === 'orbit';
+  controls.enablePan = !orbit;
+  ui.camTargetGroup.classList.toggle('locked', orbit);
+  for (const input of Object.values(ui.camTgt)) input.disabled = orbit;
+  ui.camRecenter.hidden = orbit;
+  ui.camTargetNote.textContent = orbit ? 'the centre of the model (locked in Orbit)' : 'any point — type it, or right-drag in the view';
+  ui.camHintText.textContent = orbit
+    ? 'Drag to circle around the centre of the model · scroll or pinch to zoom · fine-tune on the right · the frame is your image'
+    : 'Drag to orbit · scroll or pinch to zoom · right-drag or two fingers to move · fine-tune on the right · the frame is your image';
+  if (!keepAim) ui.camModeCaption.textContent = '';
+
+  if (orbit && framing && !keepAim) {
+    // Keep the camera where it is and turn it to face the model's centre
+    moveCameraTo(camera.position.clone(), modelCentre());
+  } else {
+    syncCamPanel();
+  }
+}
+
+// Moves the camera (and what it looks at) from code, keeping it above the floor.
+function moveCameraTo(position, target) {
+  const minY = framing.radius * MIN_CAMERA_HEIGHT_FRACTION;
+  if (position.y < minY) position.y = minY;
+  camera.position.copy(position);
+  controls.target.copy(target);
+  movingCameraInCode = true;
+  controls.update(); // applies the height-angle and distance limits
+  movingCameraInCode = false;
+  if (state.previewView) setPreviewView(null);
+  afterCameraMoved();
+  syncCamPanel();
+}
+
+const fmt = (v, digits) => (Math.abs(v) < 0.5 * 10 ** -digits ? 0 : v).toFixed(digits);
+
+// Writes the camera's current numbers into the panel (skipping the field
+// the user is typing in).
+function syncCamPanel() {
+  if (!state.cameraMode || !framing) return;
+  const target = controls.target;
+  const offset = camera.position.clone().sub(target);
+  const distance = Math.max(offset.length(), 1e-6);
+  const around = wrapDegrees(MathUtils.radToDeg(Math.atan2(offset.x, offset.z)));
+  const elev = MathUtils.radToDeg(Math.asin(clamp(offset.y / distance, -1, 1)));
+
+  const put = (el, value) => {
+    if (el && el !== document.activeElement) el.value = value;
+  };
+  put(ui.camAngle, Math.round(around));
+  put(ui.camAngleNum, Math.round(around));
+  put(ui.camElev, Math.round(elev));
+  put(ui.camElevNum, Math.round(elev));
+  put(ui.camDist, fmt(distance, 2));
+  put(ui.camDistNum, fmt(distance, 2));
+  for (const axis of ['x', 'y', 'z']) {
+    put(ui.camPos[axis], fmt(camera.position[axis], 2));
+    put(ui.camTgt[axis], fmt(target[axis], 2));
+  }
+}
+
+let camPanelFrame = 0;
+function scheduleCamPanelSync() {
+  if (!state.cameraMode || camPanelFrame) return;
+  camPanelFrame = requestAnimationFrame(() => {
+    camPanelFrame = 0;
+    syncCamPanel();
+  });
+}
+
+function readNumber(el) {
+  const v = parseFloat(String(el.value).replace(',', '.'));
+  return Number.isFinite(v) ? v : null;
+}
+
+function buildCamPanel() {
+  ui.camModeButtons.addEventListener('click', (e) => {
+    const btn = e.target.closest('button[data-cam-mode]');
+    if (btn && state.cameraMode) setCamMove(btn.dataset.camMode);
+  });
+
+  // Orbit sliders + their number boxes: angle around, height angle, distance
+  const orbitFrom = (field, value) => {
+    if (!state.cameraMode || value === null) return;
+    const target = controls.target.clone();
+    const offset = camera.position.clone().sub(target);
+    const distance = Math.max(offset.length(), 1e-6);
+    let around = MathUtils.radToDeg(Math.atan2(offset.x, offset.z));
+    let elev = MathUtils.radToDeg(Math.asin(clamp(offset.y / distance, -1, 1)));
+    let dist = distance;
+    if (field === 'around') around = value;
+    if (field === 'elev') elev = clamp(value, ...HEIGHT_LIMITS);
+    if (field === 'dist') dist = clamp(value, controls.minDistance, controls.maxDistance);
+    moveCameraTo(positionFromOrbit(target, around, elev, dist), target);
+  };
+  const pair = (slider, box, field) => {
+    slider.addEventListener('input', () => orbitFrom(field, readNumber(slider)));
+    box.addEventListener('input', () => orbitFrom(field, readNumber(box)));
+    box.addEventListener('change', syncCamPanel);
+  };
+  pair(ui.camAngle, ui.camAngleNum, 'around');
+  pair(ui.camElev, ui.camElevNum, 'elev');
+  pair(ui.camDist, ui.camDistNum, 'dist');
+
+  // X / Y / Z of the camera and of the point it looks at
+  const setAxis = (which, axis, value) => {
+    if (!state.cameraMode || value === null) return;
+    const position = camera.position.clone();
+    const target = controls.target.clone();
+    if (which === 'pos') position[axis] = value;
+    else if (state.camMove === 'free') target[axis] = value;
+    else return;
+    moveCameraTo(position, target);
+  };
+  for (const which of ['pos', 'tgt']) {
+    const inputs = which === 'pos' ? ui.camPos : ui.camTgt;
+    for (const axis of ['x', 'y', 'z']) {
+      inputs[axis].addEventListener('input', () => setAxis(which, axis, readNumber(inputs[axis])));
+      inputs[axis].addEventListener('change', syncCamPanel);
+    }
+  }
+
+  // − / + buttons: 5 cm a click (hold Shift for 50 cm)
+  ui.camPanel.addEventListener('click', (e) => {
+    const btn = e.target.closest('.step-btn');
+    if (!btn || !state.cameraMode) return;
+    const input = document.getElementById(btn.dataset.stepFor);
+    if (!input || input.disabled) return;
+    const step = (e.shiftKey ? 0.5 : 0.05) * Number(btn.dataset.delta);
+    const [which, axis] = [btn.dataset.stepFor.startsWith('cam-pos') ? 'pos' : 'tgt', btn.dataset.stepFor.slice(-1)];
+    const current = which === 'pos' ? camera.position[axis] : controls.target[axis];
+    setAxis(which, axis, Math.round((current + step) * 1000) / 1000);
+  });
+
+  ui.camRecenter.addEventListener('click', () => {
+    if (state.cameraMode) moveCameraTo(camera.position.clone(), modelCentre());
+  });
+}
+
 function enterCameraMode() {
   if (!sceneReady || state.batch || state.cameraMode || state.customCameras.length >= MAX_CAMERAS) return;
   cameraModeReturn = {
@@ -1496,18 +1779,30 @@ function enterCameraMode() {
   };
   state.cameraMode = true;
   holdStatus = false;
-  rasterPreviewOk = !!getQuickRenderer();
+  getQuickRenderer();
   document.body.classList.add('camera-mode');
   ui.camToolbar.hidden = false;
+  ui.camPanel.hidden = false;
   applyCanvasSize(); // makes room for the toolbar and lays the quick canvas over the frame
-  // The quick preview doesn't need the path tracer, so show the model even if
-  // its shaders are still compiling
   hideOverlay();
-  controls.enablePan = true;
   controls.screenSpacePanning = true;
   controls.enabled = true;
   syncLensSlider();
   setPreviewView(state.previewView);
+  ui.camModeCaption.textContent = '';
+  // Distance slider range fits this model
+  for (const el of [ui.camDist, ui.camDistNum]) {
+    el.min = String(Math.round(controls.minDistance * 100) / 100);
+    el.max = String(Math.round(controls.maxDistance * 100) / 100);
+  }
+  // Default: circle around the centre of the model
+  setCamMove('orbit');
+  syncCamPanel();
+  try {
+    ui.camPanel.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+  } catch {
+    // older browsers
+  }
   ui.addCameraBtn.disabled = true;
   ui.status.classList.remove('done', 'failed');
   setStatus('Add camera — move around the model, then save the shot', 0);
@@ -1520,8 +1815,8 @@ function exitCameraMode({ restore }) {
   state.cameraMode = false;
   document.body.classList.remove('camera-mode');
   ui.camToolbar.hidden = true;
+  ui.camPanel.hidden = true;
   controls.enablePan = false;
-  if (quickRenderer) quickRenderer.domElement.hidden = true;
   applyCanvasSize(); // gives the frame its full size back
 
   if (restore && cameraModeReturn) {
@@ -1536,14 +1831,9 @@ function exitCameraMode({ restore }) {
   }
   cameraModeReturn = null;
 
-  // Back to the path traced preview from wherever the camera is now
-  if (sceneReady) {
-    afterCameraMoved();
-    pathTracer.updateTransforms();
-    pathTracer.updateCamera();
-  }
+  if (sceneReady) afterCameraMoved();
   setControlsEnabled(!!sceneReady);
-  setStatus('Preview…', 0);
+  showReadyStatus();
 }
 
 function saveCustomCamera({ render }) {

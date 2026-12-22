@@ -30,20 +30,27 @@ Built with Vite, three.js `0.187`, [`three-gpu-pathtracer`](https://github.com/g
 
 File names look like `sofa-03-3-4-view-2048x2048.png` (model, angle number, angle, size). Your own cameras are named `sofa-c1-camera-1-2048x2048.png`.
 
+### How the page works
+
+- After a model loads you only see the **3D model** — a live, instant 3D view you can drag around. Tapping an angle moves the view to it, inside a frame that has the **exact shape of your output image**.
+- **Nothing is path traced until you click Start rendering.** (The renderer quietly prepares the model in the background so the first render starts sooner, but it draws nothing.)
+- While rendering, the stage shows the path-traced image building up. When it's done you're back on the 3D model, with the finished renders listed in the panel.
+
 ### Add camera — frame your own shot
 
-1. Load a model and press **＋ Add camera** (under the angle list).
-2. The model appears straight away in a quick live 3D view, inside a blue frame that has the **exact shape of your output image** (change *Image size* to change the frame).
-3. Move the camera:
-   - **drag** to orbit around the model
-   - **scroll / pinch** to zoom in and out
-   - **right-drag** (or two-finger drag on the trackpad) to move sideways / up / down
-   - **Lens** slider: 18 mm (wide) to 200 mm (tele)
-   - Tip: tap one of the 7 angles first to start from it, then adjust.
-4. Press **Save & render** to path-trace that camera right away (it downloads like the other angles), or **Save camera** to add it to the list for later. *Esc* cancels, *Enter* saves.
-5. Saved cameras appear under **Your cameras** as *Camera 1, Camera 2…* — tick them like the fixed angles, tap to preview, ✎ to rename, ✕ to delete. They're remembered for that model in this browser, and the designer is told about each one (`camera-added` event) so it can store them and send them back next time (`cameras` option).
-
-The quick view is a normal (rasterized) preview so it's instant while you move; the saved camera is rendered with the full path tracer, from exactly the same position, angle and lens.
+1. Load a model and press **＋ Add camera** (under the angle list). A **Your camera** panel opens on the right.
+2. Pick how the camera moves (top of the panel):
+   - **Orbit around model** (default) — the camera always looks at the **centre of the model** and circles around it. Drag to go around, scroll / pinch to go closer or further.
+   - **Free move** — you can also slide the camera and its aim sideways / up / down (right-drag or two fingers), or type the point it looks at.
+3. Fine-tune with numbers on the side:
+   - **Orbit**: *Around* (degrees around the model), *Height angle* (how high above it, in degrees), *Distance* (metres).
+   - **Camera position** X / Y / Z in metres — **Y is the height**. Use **−** / **+** for 5 cm steps (hold Shift for 50 cm), or type a value. In Orbit the camera keeps looking at the centre while you change it.
+   - **Looks at** X / Y / Z — locked to the centre in Orbit; editable in Free move (*Look at the model centre again* resets it).
+   - **Lens**: 18 mm (wide) to 200 mm (tele).
+   - The numbers update live while you drag, and the view updates live while you type. Coordinates: 0, 0, 0 is the centre of the model's footprint on the floor, +X right, +Y up, +Z out of the front.
+   - Tip: tap one of the 7 angles to start from it. Whole-model angles keep Orbit; a close-up switches to Free move so it keeps aiming at its detail.
+4. Press **Save & render** to path-trace that camera right away, or **Save camera** to add it to the list for later. *Esc* cancels.
+5. Saved cameras appear under **Your cameras** as *Camera 1, Camera 2…* — tick them like the fixed angles, tap to view, ✎ to rename, ✕ to delete. They're remembered for that model in this browser, and the designer is told about each one (`camera-added` event) so it can store them and send them back next time (`cameras` option).
 
 ### Browser support
 
@@ -205,5 +212,5 @@ renderer-add-on/
 - **"This .gltf needs its other files"** — export as `.glb` (single file), or drop the `.gltf` together with its `.bin` and textures.
 - **"N textures not found"** (common with `.usdc`) — drop the `.usdc` together with its texture files / folder, or export `.usdz`.
 - **Render looks too dark / bright** — use the *Brightness* slider; it applies instantly without re-rendering.
-- **Add camera view is blank or grey** — the quick view needs WebGL; if it can't start, the path-traced preview is used instead (noisier while moving, but the saved camera is identical).
+- **3D view is blank or grey** — it needs WebGL; if WebGL can't start, the page falls back to a path-traced preview (noisier while moving; renders are identical).
 - **Very slow** — choose *Draft* quality and *1024 × 1024* to check angles, then render the final set at *High*.

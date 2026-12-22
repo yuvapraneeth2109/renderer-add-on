@@ -52,13 +52,8 @@
         <div class="cam-toolbar" id="cam-toolbar" hidden>
           <div class="cam-hint">
             <strong>Add camera</strong>
-            <span>Drag to orbit · scroll or pinch to zoom · right-drag or two fingers to move · the frame is your image</span>
+            <span id="cam-hint-text">Drag to circle around the model · scroll or pinch to zoom · fine-tune on the right · the frame is your image</span>
           </div>
-          <label class="cam-lens">
-            <span>Lens</span>
-            <input type="range" id="cam-lens" min="18" max="200" step="1" value="50" />
-            <output id="cam-lens-value">50 mm</output>
-          </label>
           <div class="cam-actions">
             <button class="btn btn-secondary btn-small" id="cam-cancel" type="button">Cancel</button>
             <button class="btn btn-secondary btn-small" id="cam-save" type="button">Save camera</button>
@@ -76,6 +71,101 @@
           <div class="progress"><span id="progress-fill"></span></div>
         </div>
         <div class="notice" id="notice" role="status" hidden></div>
+
+        <section class="cam-panel" id="cam-panel" hidden>
+          <div class="section-label">Your camera</div>
+          <div class="segmented" id="cam-mode-buttons">
+            <button type="button" data-cam-mode="orbit" aria-pressed="true">Orbit around model</button>
+            <button type="button" data-cam-mode="free" aria-pressed="false">Free move</button>
+          </div>
+          <div class="caption" id="cam-mode-caption"></div>
+
+          <div class="cam-group">
+            <div class="cam-group-title">Orbit <small>around the point the camera looks at</small></div>
+            <div class="cam-field">
+              <label for="cam-angle-num">Around</label>
+              <input type="range" id="cam-angle" min="-180" max="180" step="1" aria-label="Around" />
+              <input type="number" id="cam-angle-num" min="-180" max="180" step="1" inputmode="decimal" />
+              <span class="unit">°</span>
+            </div>
+            <div class="cam-field">
+              <label for="cam-elev-num">Height angle</label>
+              <input type="range" id="cam-elev" min="-30" max="88" step="1" aria-label="Height angle" />
+              <input type="number" id="cam-elev-num" min="-30" max="88" step="1" inputmode="decimal" />
+              <span class="unit">°</span>
+            </div>
+            <div class="cam-field">
+              <label for="cam-dist-num">Distance</label>
+              <input type="range" id="cam-dist" min="0.1" max="20" step="0.01" aria-label="Distance" />
+              <input type="number" id="cam-dist-num" min="0.1" max="20" step="0.01" inputmode="decimal" />
+              <span class="unit">m</span>
+            </div>
+          </div>
+
+          <div class="cam-group">
+            <div class="cam-group-title">Camera position <small>metres · 0,0,0 = model centre on the floor</small></div>
+            <div class="xyz">
+              <div class="xyz-row" data-axis="x">
+                <label for="cam-pos-x">X · left / right</label>
+                <button type="button" class="step-btn" data-step-for="cam-pos-x" data-delta="-1" aria-label="Decrease X · left / right">−</button>
+                <input type="number" id="cam-pos-x" step="0.05" inputmode="decimal" />
+                <button type="button" class="step-btn" data-step-for="cam-pos-x" data-delta="1" aria-label="Increase X · left / right">+</button>
+                <span class="unit">m</span>
+              </div>
+              <div class="xyz-row" data-axis="y">
+                <label for="cam-pos-y">Y · height</label>
+                <button type="button" class="step-btn" data-step-for="cam-pos-y" data-delta="-1" aria-label="Decrease Y · height">−</button>
+                <input type="number" id="cam-pos-y" step="0.05" inputmode="decimal" />
+                <button type="button" class="step-btn" data-step-for="cam-pos-y" data-delta="1" aria-label="Increase Y · height">+</button>
+                <span class="unit">m</span>
+              </div>
+              <div class="xyz-row" data-axis="z">
+                <label for="cam-pos-z">Z · front / back</label>
+                <button type="button" class="step-btn" data-step-for="cam-pos-z" data-delta="-1" aria-label="Decrease Z · front / back">−</button>
+                <input type="number" id="cam-pos-z" step="0.05" inputmode="decimal" />
+                <button type="button" class="step-btn" data-step-for="cam-pos-z" data-delta="1" aria-label="Increase Z · front / back">+</button>
+                <span class="unit">m</span>
+              </div>
+            </div>
+          </div>
+
+          <div class="cam-group" id="cam-target-group">
+            <div class="cam-group-title">Looks at <small id="cam-target-note">the centre of the model</small></div>
+            <div class="xyz">
+              <div class="xyz-row" data-axis="x">
+                <label for="cam-tgt-x">X</label>
+                <button type="button" class="step-btn" data-step-for="cam-tgt-x" data-delta="-1" aria-label="Decrease X">−</button>
+                <input type="number" id="cam-tgt-x" step="0.05" inputmode="decimal" />
+                <button type="button" class="step-btn" data-step-for="cam-tgt-x" data-delta="1" aria-label="Increase X">+</button>
+                <span class="unit">m</span>
+              </div>
+              <div class="xyz-row" data-axis="y">
+                <label for="cam-tgt-y">Y</label>
+                <button type="button" class="step-btn" data-step-for="cam-tgt-y" data-delta="-1" aria-label="Decrease Y">−</button>
+                <input type="number" id="cam-tgt-y" step="0.05" inputmode="decimal" />
+                <button type="button" class="step-btn" data-step-for="cam-tgt-y" data-delta="1" aria-label="Increase Y">+</button>
+                <span class="unit">m</span>
+              </div>
+              <div class="xyz-row" data-axis="z">
+                <label for="cam-tgt-z">Z</label>
+                <button type="button" class="step-btn" data-step-for="cam-tgt-z" data-delta="-1" aria-label="Decrease Z">−</button>
+                <input type="number" id="cam-tgt-z" step="0.05" inputmode="decimal" />
+                <button type="button" class="step-btn" data-step-for="cam-tgt-z" data-delta="1" aria-label="Increase Z">+</button>
+                <span class="unit">m</span>
+              </div>
+            </div>
+            <button type="button" class="link-btn" id="cam-recenter">Look at the model centre again</button>
+          </div>
+
+          <div class="cam-group">
+            <div class="cam-field lens-field">
+              <label for="cam-lens">Lens</label>
+              <input type="range" id="cam-lens" min="18" max="200" step="1" value="50" aria-label="Lens" />
+              <output id="cam-lens-value">50 mm</output>
+            </div>
+            <div class="caption">18 mm = wide, 50 mm = natural, 100 mm+ = close-up without distortion.</div>
+          </div>
+        </section>
 
         <section>
           <div class="section-label">
