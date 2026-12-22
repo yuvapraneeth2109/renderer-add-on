@@ -254,6 +254,9 @@ const ui = {
   dimsSection: $('dims-section'),
   dimsUnits: $('dims-units'),
   dimsPerson: $('dims-person'),
+  personFile: $('person-file'),
+  personNote: $('person-image-note'),
+  personReset: $('person-reset'),
   exposure: $('exposure'),
   exposureValue: $('exposure-value'),
   denoise: $('denoise-toggle'),
@@ -280,6 +283,9 @@ let sceneReady = false; // the model is placed and shown in the 3D view
 let tracerReady = false; // the path tracer has the scene (BVH built) — needed only to render
 let tracerPromise = null; // in-flight preparation of the path tracer
 let quickDirty = true; // the 3D view needs redrawing
+let dimsCanvas = null; // size-guide overlay on the 3D view (Dimensions shot)
+let personImage = null; // your own person cut-out (a canvas), or null for the built-in silhouette
+const PERSON_STORAGE_KEY = 'studio-render:person-image';
 let lastQuickDraw = 0;
 let movingCameraInCode = false;
 let gpuReady = null; // Promise that resolves once the renderer is set up
@@ -835,7 +841,7 @@ function placeModel() {
 // Camera
 // ---------------------------------------------------------------------------
 
-function setCamera({ target, rotate, height, distance }) {
+function setCamera({ target, rotate, height, distance, shift = null }) {
   // Keep the camera above the floor
   const minY = framing.radius * MIN_CAMERA_HEIGHT_FRACTION;
   let h = clamp(height, ...HEIGHT_LIMITS);
@@ -847,6 +853,9 @@ function setCamera({ target, rotate, height, distance }) {
   movingCameraInCode = true;
   controls.update();
   movingCameraInCode = false;
+  // Shifted frame (Dimensions shot): the camera stays level and the frame moves
+  if (shift) camera.setViewOffset(1000, 1000, shift.x * 1000, shift.y * 1000, 1000, 1000);
+  else camera.clearViewOffset();
   afterCameraMoved();
 }
 
@@ -932,6 +941,8 @@ function setPreviewView(key) {
 
 function onUserMovedCamera() {
   if (movingCameraInCode) return;
+  // Free orbiting uses a normal (unshifted) frame
+  if (camera.view?.enabled) camera.clearViewOffset();
   // Keep the camera above the floor while orbiting
   const minY = framing.radius * MIN_CAMERA_HEIGHT_FRACTION;
   if (camera.position.y < minY) {
@@ -1033,7 +1044,109 @@ function updateDimsLayout() {
   framing.dimsBox = layout.box;
 }
 
-let dimsCanvas = null;
+
+// Turns an uploaded picture of a person into a tight cut-out: a plain light
+// background (e.g. a white JPG) is removed, then it's cropped to the figure.
+async function makePersonCutout(blob) {
+  const url = URL.createObjectURL(blob);
+  try {
+    const img = await new Promise((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(new Error('This image could not be opened.'));
+      el.src = url;
+    });
+    // SVGs without a size get a sensible one
+    const natW = img.naturalWidth || 600;
+    const natH = img.naturalHeight || 1800;
+    const scale = Math.min(1, 2400 / Math.max(natW, natH)) || 1;
+    const w = Math.max(1, Math.round(natW * scale));
+    const h = Math.max(1, Math.round(natH * scale));
+    const work = document.createElement('canvas');
+    work.width = w;
+    work.height = h;
+    const ctx = work.getContext('2d', { willReadFrequently: true });
+    ctx.drawImage(img, 0, 0, w, h);
+    const data = ctx.getImageData(0, 0, w, h);
+    const px = data.data;
+
+    let samples = 0;
+    let transparent = 0;
+    for (let i = 3; i < px.length; i += 4 * 7) {
+      samples++;
+      if (px[i] < 250) transparent++;
+    }
+    if (transparent < samples * 0.02) {
+      // No transparency: treat the light background as transparent (soft edge)
+      for (let i = 0; i < px.length; i += 4) {
+        const lum = 0.299 * px[i] + 0.587 * px[i + 1] + 0.114 * px[i + 2];
+        px[i + 3] = Math.round(clamp((235 - lum) / 60, 0, 1) * px[i + 3]);
+      }
+      ctx.putImageData(data, 0, 0);
+    }
+
+    let minX = w;
+    let minY = h;
+    let maxX = -1;
+    let maxY = -1;
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        if (px[(y * w + x) * 4 + 3] > 24) {
+          if (x < minX) minX = x;
+          if (x > maxX) maxX = x;
+          if (y < minY) minY = y;
+          if (y > maxY) maxY = y;
+        }
+      }
+    }
+    if (maxX < 0) throw new Error('No figure found in this image.');
+    const out = document.createElement('canvas');
+    out.width = maxX - minX + 1;
+    out.height = maxY - minY + 1;
+    out.getContext('2d').drawImage(work, minX, minY, out.width, out.height, 0, 0, out.width, out.height);
+    return out;
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}
+
+function setPersonImage(canvas, { save = true, note = null } = {}) {
+  personImage = canvas;
+  ui.personNote.textContent = canvas ? note || 'Your image, scaled to 179.8 cm' : 'Built-in silhouette';
+  ui.personReset.hidden = !canvas;
+  if (save) {
+    try {
+      if (canvas) {
+        const dataUrl = canvas.toDataURL('image/png');
+        if (dataUrl.length < 3_000_000) localStorage.setItem(PERSON_STORAGE_KEY, dataUrl);
+      } else {
+        localStorage.removeItem(PERSON_STORAGE_KEY);
+      }
+    } catch {
+      // storage full / private mode — still used for this session
+    }
+  }
+  drawDimsPreview();
+}
+
+function restorePersonImage() {
+  let dataUrl = null;
+  try {
+    dataUrl = localStorage.getItem(PERSON_STORAGE_KEY);
+  } catch {
+    return;
+  }
+  if (!dataUrl) return;
+  const img = new Image();
+  img.onload = () => {
+    const c = document.createElement('canvas');
+    c.width = img.naturalWidth;
+    c.height = img.naturalHeight;
+    c.getContext('2d').drawImage(img, 0, 0);
+    setPersonImage(c, { save: false });
+  };
+  img.src = dataUrl;
+}
 
 // Draws the size guide over the frame while the Dimensions shot is shown,
 // so you see exactly what the PNG will contain.
@@ -1068,7 +1181,7 @@ function drawDimsPreview() {
   dimsCanvas.style.top = `${main.offsetTop}px`;
   const ctx = dimsCanvas.getContext('2d');
   ctx.clearRect(0, 0, dimsCanvas.width, dimsCanvas.height);
-  drawDimensionOverlay(ctx, camera, framing.dimsLayout, dimsCanvas.width, dimsCanvas.height);
+  drawDimensionOverlay(ctx, camera, framing.dimsLayout, dimsCanvas.width, dimsCanvas.height, { personImage });
 }
 
 // Puts the size guide onto the finished render (same camera, full resolution)
@@ -1080,7 +1193,7 @@ async function composeDimensions(blob, w, h) {
   const ctx = canvas.getContext('2d');
   ctx.drawImage(bitmap, 0, 0, w, h);
   bitmap.close?.();
-  drawDimensionOverlay(ctx, camera, framing.dimsLayout, w, h);
+  drawDimensionOverlay(ctx, camera, framing.dimsLayout, w, h, { personImage });
   return canvasToPngBlob(canvas);
 }
 
@@ -1628,6 +1741,28 @@ function buildPanel() {
   });
   syncDimsButtons();
 
+  // Your own person image
+  ui.personFile.addEventListener('change', async () => {
+    const file = ui.personFile.files?.[0];
+    ui.personFile.value = '';
+    if (!file) return;
+    try {
+      ui.personNote.textContent = 'Preparing your image…';
+      setPersonImage(await makePersonCutout(file), { note: `${file.name.slice(0, 40)} · scaled to 179.8 cm` });
+      if (!state.dimsPerson) {
+        state.dimsPerson = true;
+        ui.dimsPerson.checked = true;
+        updateDimsLayout();
+        if (state.previewView === 'dimensions' && !state.batch) applyView('dimensions');
+      }
+    } catch (err) {
+      console.error(err);
+      ui.personNote.textContent = err.message || 'This image could not be used.';
+    }
+  });
+  ui.personReset.addEventListener('click', () => setPersonImage(null));
+  restorePersonImage();
+
   // Brightness (tone-mapping exposure — no re-render needed)
   ui.exposure.addEventListener('input', () => {
     state.exposure = parseFloat(ui.exposure.value);
@@ -1773,6 +1908,8 @@ function setControlsEnabled(enabled) {
     ...ui.backgroundButtons.querySelectorAll('button'),
     ...ui.dimsUnits.querySelectorAll('button'),
     ui.dimsPerson,
+    ui.personFile,
+    ui.personReset,
     ...ui.deliveryButtons.querySelectorAll('button'),
     ui.sizeSelect,
     ui.selectAll,
@@ -1884,6 +2021,7 @@ function setCamMove(mode, { keepAim = false } = {}) {
 
 // Moves the camera (and what it looks at) from code, keeping it above the floor.
 function moveCameraTo(position, target) {
+  camera.clearViewOffset();
   const minY = framing.radius * MIN_CAMERA_HEIGHT_FRACTION;
   if (position.y < minY) position.y = minY;
   camera.position.copy(position);

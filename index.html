@@ -225,6 +225,17 @@
               <span></span>
             </div>
           </label>
+          <div class="person-image-row" id="person-image-row">
+            <div class="person-image-text">
+              Person image
+              <small id="person-image-note">Built-in silhouette</small>
+            </div>
+            <label class="btn btn-secondary btn-small">
+              Upload…
+              <input type="file" id="person-file" accept="image/png,image/svg+xml,image/webp,image/jpeg" hidden />
+            </label>
+          </div>
+          <button type="button" class="link-btn" id="person-reset" hidden>Use the built-in silhouette</button>
           <div class="caption">Sizes are measured from the model file, so it must be modelled at real size (1 unit = 1 metre for GLB). Width is left–right, depth is front–back.</div>
         </section>
 

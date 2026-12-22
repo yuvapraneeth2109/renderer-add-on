@@ -976,6 +976,27 @@ body.bg-transparent .stage canvas:not(.dims-canvas) {
   background-position: 0 0, 0 10px, 10px -10px, -10px 0;
 }
 
+.person-image-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 12px;
+  font-size: 14px;
+  font-weight: 600;
+}
+.person-image-text small {
+  display: block;
+  font-weight: 400;
+  font-size: 12px;
+  color: var(--muted);
+  margin-top: 2px;
+  word-break: break-word;
+}
+#person-reset {
+  margin-top: 6px;
+}
+
 /* ---------- Phones & small tablets ---------- */
 @media (max-width: 860px) {
   body {

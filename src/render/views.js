@@ -233,6 +233,63 @@ export function fitBoxDistance(camera, target, rotate, height, box, margin = 0.0
   return hi;
 }
 
+// A level camera (no tilt) with a shifted frame, like a photographer's shift
+// lens: vertical lines stay perfectly vertical, and the frame is moved up or
+// down to compose the shot instead of tilting the camera. Returns orbit
+// parameters plus `shift` — fractions of the frame for camera.setViewOffset.
+export function fitShiftedView(camera, rotate, eyeY, box, margin = 0.05) {
+  const corners = [];
+  for (let i = 0; i < 8; i++) {
+    corners.push(
+      new Vector3(i & 1 ? box.max.x : box.min.x, i & 2 ? box.max.y : box.min.y, i & 4 ? box.max.z : box.min.z)
+    );
+  }
+  const centre = box.getCenter(new Vector3());
+  const target = new Vector3(centre.x, eyeY, centre.z);
+  camera.clearViewOffset();
+
+  const measure = (distance) => {
+    camera.position.copy(positionFromOrbit(target, rotate, 0, distance));
+    camera.lookAt(target);
+    camera.updateMatrixWorld(true);
+    const r = { minX: Infinity, maxX: -Infinity, minY: Infinity, maxY: -Infinity, behind: false };
+    for (const c of corners) {
+      _corner.copy(c).project(camera);
+      if (_corner.z > 1) r.behind = true;
+      r.minX = Math.min(r.minX, _corner.x);
+      r.maxX = Math.max(r.maxX, _corner.x);
+      r.minY = Math.min(r.minY, _corner.y);
+      r.maxY = Math.max(r.maxY, _corner.y);
+    }
+    return r;
+  };
+  const limit = 2 * (1 - margin);
+  const fits = (distance) => {
+    const r = measure(distance);
+    return !r.behind && r.maxX - r.minX <= limit && r.maxY - r.minY <= limit;
+  };
+
+  const radius = box.getBoundingSphere(new Sphere()).radius;
+  let lo = radius * 0.2;
+  let hi = radius * 2;
+  let guard = 0;
+  while (!fits(hi) && guard++ < 40) hi *= 1.6;
+  for (let i = 0; i < 30; i++) {
+    const mid = (lo + hi) / 2;
+    if (fits(mid)) hi = mid;
+    else lo = mid;
+  }
+  const r = measure(hi);
+  return {
+    target,
+    rotate,
+    height: 0,
+    distance: hi,
+    // Centre the content: positive x moves the frame right, positive y moves it down
+    shift: { x: (r.minX + r.maxX) / 4, y: -(r.minY + r.maxY) / 4 },
+  };
+}
+
 // Distance at which a sphere of `radius` fills the smaller side of the frame.
 export function fitSphereDistance(camera, radius) {
   const vFov = MathUtils.degToRad(camera.fov);
@@ -253,9 +310,9 @@ export function computeViewCamera(key, camera, framing, lensOverride = null) {
     // Frames the model together with its arrows and the person (framing.dimsBox,
     // from render/dimensions.js), so nothing of the size guide is cut off
     const box = framing.dimsBox || framing.box;
-    const target = box.getCenter(new Vector3());
-    const distance = fitBoxDistance(camera, target, view.rotate, view.height, box, 0.05);
-    return { target, rotate: view.rotate, height: view.height, distance, lens };
+    // Eye a little above the top of the product, looking level (verticals upright)
+    const eyeY = clamp(framing.size.y * 1.3, framing.size.y * 0.6, 1.6);
+    return { ...fitShiftedView(camera, view.rotate, eyeY, box, 0.045), lens };
   }
 
   if (view.kind === 'full') {

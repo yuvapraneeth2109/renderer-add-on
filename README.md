@@ -30,8 +30,10 @@ Built with Vite, three.js `0.187`, [`three-gpu-pathtracer`](https://github.com/g
 ### Dimensions shot
 
 Tick **Dimensions** (angle 8) to get a size-guide image like a furniture listing:
-- Front-left camera with the model on the right and a 5′9″ (179.8 cm) person silhouette on the left for scale.
-- Arrows for **height** (at the back corner), **depth** (along the left side) and **width** (along the front), drawn in perspective along the model's edges.
+- Front-left camera with the model on the right and a 5′9″ (179.8 cm) person silhouette — a man in a suit, hands in pockets — on the left for scale.
+- The camera is kept **level** and the frame is shifted instead (like a photographer's shift lens), so the person, the height arrows and the model's verticals stay perfectly upright.
+- Arrows for **height** (at the back corner), **depth** (along the left side) and **width** (along the front), drawn in perspective along the model's edges: thin crisp lines, slim notched arrowheads, bold labels in a gap in the line, and clear space from the model.
+- **Your own person image:** under *Dimensions shot → Person image → Upload…* pick a PNG / SVG / WebP / JPG of a figure. A plain light background is removed automatically, it's cropped to the figure and scaled to exactly 179.8 cm. It's remembered in your browser; *Use the built-in silhouette* switches back.
 - The numbers come from the model file's real size (its visible bounding box, rounded to the nearest cm or inch). The model must be at real scale — for GLB, 1 unit = 1 metre; USD units are converted automatically.
 - Options (appear when Dimensions is ticked or shown): **Centimetres / Inches**, and **Person for scale** on/off.
 - The 3D view shows the arrows and person exactly as they'll appear; they're drawn onto the finished render at full resolution (also on transparent PNGs).
@@ -209,6 +211,7 @@ renderer-add-on/
 │       ├── views.js           The 7 camera angles + framing math
 │       ├── customCameras.js   "Add camera" cameras: validation + saving per model
 │       ├── dimensions.js      Dimensions shot: arrows, labels and person, projected in 3D
+│       ├── person.js          The built-in 5′9″ silhouette (vector, original drawing)
 │       ├── modelLoader.js     GLB / glTF / USDC / USDZ / USDA loading (format sniffed from bytes)
 │       ├── download.js        PNG + ZIP downloads
 │       └── Backdrop.js        Seamless studio cyclorama
