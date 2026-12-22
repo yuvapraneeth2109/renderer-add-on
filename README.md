@@ -23,7 +23,7 @@ Built with Vite, three.js `0.187`, [`three-gpu-pathtracer`](https://github.com/g
 - Units and up-axis are handled: USD files in centimetres or Z-up load correctly.
 - A `.usdc` / `.gltf` whose textures are separate files: drop the model **together with its textures (or its whole folder)** — they're matched by file name. Missing textures are reported and left out instead of breaking the render. `.glb` and `.usdz` carry their textures inside, so they always just work.
 - Output sizes: 2048² (default), 1024², 1920×1080, 1600×2000, 4K, or any custom size via `?size=1200x900`.
-- Quality: Draft (64 spp), High (384 spp), Ultra (1024 spp) + AI denoise.
+- Quality: Draft (64 spp), High (384 spp), Ultra (1024 spp), or **Custom** — type any number of samples per pixel (1–16384, quick picks 128 / 256 / 512 / 2048) + AI denoise. The caption tells you what that count looks like and how long it takes compared with High; your custom number is remembered. More samples = less grain but proportionally longer renders.
 - Backgrounds: Studio grey, White, Warm.
 - Delivery: separate PNGs (downloaded as each finishes) or one ZIP. Every finished render also has its own **Save** button and a **Download all (ZIP)** button, so nothing is lost if the browser blocks a download.
 - Cancel at any time; the screen is kept awake while rendering; leaving the page mid-render asks for confirmation.
@@ -149,7 +149,8 @@ The server hosting the model must allow CORS.
 |--------|--------|---------|
 | `angles` | `front, back, threeQuarter, side, handCloseup, leftCloseup, rightCloseup` | none ticked |
 | `size` | `square`, `square1k`, `fhd`, `portrait`, `uhd`, or `"WxH"` | `square` |
-| `quality` | `draft`, `high`, `ultra` | `high` |
+| `quality` | `draft`, `high`, `ultra`, `custom` | `high` |
+| `samples` | custom samples per pixel, e.g. `600` (sets quality to `custom`) | — |
 | `background` | `studio`, `white`, `warm` | `studio` |
 | `delivery` | `files`, `zip` | `files` |
 | `autoRender` | `true` → start rendering the given angles immediately | `false` |
@@ -158,7 +159,7 @@ The server hosting the model must allow CORS.
 | `cameras` | your own cameras, ticked on arrival: `[{ name, position: [x,y,z], target: [x,y,z], lens }]` — metres, origin = centre of the model's footprint on the floor, +Y up, +Z out of the front | — |
 | `onEvent` | callback: `model-loaded`, `camera-added` `{camera, cameras}`, `cameras-changed` `{cameras}`, `render-progress`, `renders-complete`, `error`, `closed` | — |
 
-As URL parameters: `?angles=front,back&size=fhd&quality=ultra&background=white&delivery=zip&autoRender=1`.
+As URL parameters: `?angles=front,back&size=fhd&samples=600&background=white&delivery=zip&autoRender=1`.
 
 `openStudioRender` returns `{ close(), done }`; `done` resolves with `{ files: [...filenames], cancelled }`.
 

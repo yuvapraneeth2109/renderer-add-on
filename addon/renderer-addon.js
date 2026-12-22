@@ -37,7 +37,8 @@ export const ANGLES = ['front', 'back', 'threeQuarter', 'side', 'handCloseup', '
  * @property {'popup'|'modal'} [mode='popup']  New tab, or a full-screen overlay on this page.
  * @property {string[]} [angles]     Pre-ticked angles (see ANGLES).
  * @property {'square'|'square1k'|'fhd'|'portrait'|'uhd'} [size]
- * @property {'draft'|'high'|'ultra'} [quality]
+ * @property {'draft'|'high'|'ultra'|'custom'} [quality]
+ * @property {number} [samples]     Custom samples per pixel (1–16384); sets quality to 'custom'.
  * @property {'studio'|'white'|'warm'} [background]
  * @property {'files'|'zip'} [delivery]
  * @property {boolean} [autoRender]  Start rendering the pre-ticked angles straight away.
@@ -211,7 +212,7 @@ export function addStudioRenderButton(container, getModel, options = {}) {
 
 function pickOptions(o) {
   const out = {};
-  for (const key of ['angles', 'cameras', 'size', 'quality', 'background', 'delivery', 'autoRender']) {
+  for (const key of ['angles', 'cameras', 'size', 'quality', 'samples', 'background', 'delivery', 'autoRender']) {
     if (o[key] !== undefined) out[key] = o[key];
   }
   return out;

@@ -10,7 +10,8 @@
 // Optional URL parameters (also accepted as postMessage options):
 //   angles=front,back,threeQuarter   pre-tick these angles
 //   size=square|fhd|portrait|uhd|square1k
-//   quality=draft|high|ultra
+//   quality=draft|high|ultra|custom
+//   samples=600                      custom samples per pixel (implies quality=custom)
 //   background=studio|white|warm
 //   delivery=files|zip
 //   autoRender=1                     start rendering as soon as the model is ready
@@ -78,7 +79,39 @@ const QUALITY = {
   draft: { label: 'Draft', samples: 64, caption: '64 samples per pixel · quick check, some grain' },
   high: { label: 'High', samples: 384, caption: '384 samples per pixel · catalog quality' },
   ultra: { label: 'Ultra', samples: 1024, caption: '1024 samples per pixel · hero shots, slowest' },
+  custom: { label: 'Custom', samples: null, caption: '' }, // the user types the number
 };
+
+const SAMPLE_LIMITS = [1, 16384];
+const DEFAULT_CUSTOM_SAMPLES = 512;
+const SAMPLES_STORAGE_KEY = 'studio-render:custom-samples';
+
+function cleanSamples(value) {
+  const n = Math.round(Number(value));
+  return Number.isFinite(n) && n > 0 ? clamp(n, ...SAMPLE_LIMITS) : null;
+}
+
+function storedCustomSamples() {
+  try {
+    return cleanSamples(localStorage.getItem(SAMPLES_STORAGE_KEY));
+  } catch {
+    return null;
+  }
+}
+
+// What a sample count means in practice (time grows in step with samples)
+function samplesHint(n) {
+  const vsHigh = n / QUALITY.high.samples;
+  const time = vsHigh < 0.95 ? `≈ ${Math.max(0.01, vsHigh).toFixed(vsHigh < 0.1 ? 2 : 1)}× the time of High` : vsHigh > 1.05 ? `≈ ${vsHigh.toFixed(1)}× the time of High` : 'same time as High';
+  const look =
+    n < 32 ? 'very grainy — framing check only' :
+    n < 128 ? 'some grain, the AI denoise cleans most of it' :
+    n < 300 ? 'good — slight grain in dark or glossy areas' :
+    n <= 700 ? 'catalog quality' :
+    n <= 1500 ? 'hero-shot quality' :
+    'beyond ~1500 the difference is hard to see';
+  return `${n} samples per pixel · ${look} · ${time}`;
+}
 
 const SIZES = {
   square: { label: 'Square · 2048 × 2048', size: [2048, 2048] },
@@ -131,7 +164,8 @@ function parseAngles(value) {
 
 const state = {
   modelName: '',
-  quality: pick(params.get('quality'), QUALITY, 'high'),
+  quality: cleanSamples(params.get('samples')) ? 'custom' : pick(params.get('quality'), QUALITY, 'high'),
+  customSamples: cleanSamples(params.get('samples')) || storedCustomSamples() || DEFAULT_CUSTOM_SAMPLES,
   size: addCustomSize(params.get('size')) || pick(params.get('size'), SIZES, 'square'),
   background: pick(params.get('background'), BACKGROUNDS, 'studio'),
   delivery: params.get('delivery') === 'zip' ? 'zip' : 'files',
@@ -201,6 +235,8 @@ const ui = {
   sizeSelect: $('size-select'),
   qualityButtons: $('quality-buttons'),
   qualityCaption: $('quality-caption'),
+  samplesRow: $('samples-row'),
+  samplesInput: $('samples-input'),
   backgroundButtons: $('background-buttons'),
   exposure: $('exposure'),
   exposureValue: $('exposure-value'),
@@ -1084,7 +1120,7 @@ async function startBatch(keysOverride = null) {
   // Bring the path tracer up to date with what was changed in the 3D view
   pathTracer.updateMaterials();
   pathTracer.updateTransforms();
-  pathTracer.maxSamples = QUALITY[state.quality].samples;
+  pathTracer.maxSamples = currentSamples();
   pathTracer.setDenoiser(state.denoise ? denoiser : null);
 
   for (let i = 0; i < keys.length; i++) {
@@ -1408,12 +1444,49 @@ function buildPanel() {
     updateRenderButton();
   });
 
-  // Quality
+  // Quality: three presets, or Custom with your own number of samples
   buildSegmented(ui.qualityButtons, QUALITY, 'quality', () => {
-    ui.qualityCaption.textContent = QUALITY[state.quality].caption;
+    updateQualityUI();
     updateRenderButton();
+    if (state.quality === 'custom') {
+      ui.samplesInput.focus();
+      ui.samplesInput.select();
+    }
   });
-  ui.qualityCaption.textContent = QUALITY[state.quality].caption;
+  ui.samplesInput.min = String(SAMPLE_LIMITS[0]);
+  ui.samplesInput.max = String(SAMPLE_LIMITS[1]);
+  const applySamples = (commit) => {
+    const n = cleanSamples(ui.samplesInput.value);
+    if (n) {
+      state.customSamples = n;
+      ui.samplesInput.classList.remove('invalid');
+    } else {
+      ui.samplesInput.classList.toggle('invalid', !commit);
+    }
+    if (commit) {
+      ui.samplesInput.value = String(state.customSamples);
+      ui.samplesInput.classList.remove('invalid');
+      try {
+        localStorage.setItem(SAMPLES_STORAGE_KEY, String(state.customSamples));
+      } catch {
+        // private mode — fine for this session
+      }
+    }
+    updateQualityUI({ keepInput: !commit });
+    updateRenderButton();
+  };
+  ui.samplesInput.addEventListener('input', () => applySamples(false));
+  ui.samplesInput.addEventListener('change', () => applySamples(true));
+  ui.samplesInput.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') ui.samplesInput.blur();
+  });
+  for (const chip of ui.samplesRow.querySelectorAll('[data-samples]')) {
+    chip.addEventListener('click', () => {
+      ui.samplesInput.value = chip.dataset.samples;
+      applySamples(true);
+    });
+  }
+  updateQualityUI();
 
   // Background
   buildSegmented(ui.backgroundButtons, BACKGROUNDS, 'background', () => {
@@ -1539,6 +1612,21 @@ function updateDeliveryCaption() {
       : 'All PNGs are packed into one .zip file at the end.';
 }
 
+// Samples per pixel for the next render
+function currentSamples() {
+  return state.quality === 'custom' ? state.customSamples : QUALITY[state.quality].samples;
+}
+
+function updateQualityUI({ keepInput = false } = {}) {
+  const custom = state.quality === 'custom';
+  ui.samplesRow.hidden = !custom;
+  if (custom && !keepInput) ui.samplesInput.value = String(state.customSamples);
+  for (const chip of ui.samplesRow.querySelectorAll('[data-samples]')) {
+    chip.setAttribute('aria-pressed', String(Number(chip.dataset.samples) === state.customSamples));
+  }
+  ui.qualityCaption.textContent = custom ? samplesHint(state.customSamples) : QUALITY[state.quality].caption;
+}
+
 function updateRenderButton() {
   const n = state.selected.size;
   if (sceneReady && !state.batch && !state.cameraMode && !holdStatus && ui.statusText.textContent.startsWith('Ready')) showReadyStatus();
@@ -1552,6 +1640,7 @@ function setControlsEnabled(enabled) {
     ...ui.angleList.querySelectorAll('input, button'),
     ...ui.customList.querySelectorAll('input, button'),
     ...ui.qualityButtons.querySelectorAll('button'),
+    ...ui.samplesRow.querySelectorAll('input, button'),
     ...ui.backgroundButtons.querySelectorAll('button'),
     ...ui.deliveryButtons.querySelectorAll('button'),
     ui.sizeSelect,
@@ -1588,10 +1677,14 @@ function applyOptions(options = {}) {
     state.size = custom || options.size;
     ui.sizeSelect.value = state.size;
   }
-  if (QUALITY[options.quality]) {
-    state.quality = options.quality;
+  if (QUALITY[options.quality]) state.quality = options.quality;
+  if (cleanSamples(options.samples)) {
+    state.quality = 'custom';
+    state.customSamples = cleanSamples(options.samples);
+  }
+  if (QUALITY[options.quality] || cleanSamples(options.samples)) {
     syncPressed(ui.qualityButtons, 'data-value', state.quality);
-    ui.qualityCaption.textContent = QUALITY[state.quality].caption;
+    updateQualityUI();
   }
   if (BACKGROUNDS[options.background]) {
     state.background = options.background;
