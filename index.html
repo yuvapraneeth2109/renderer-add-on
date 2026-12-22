@@ -206,6 +206,26 @@
         <section>
           <div class="section-label">Background</div>
           <div class="segmented" id="background-buttons"></div>
+          <div class="caption" id="background-caption"></div>
+        </section>
+
+        <section id="dims-section" hidden>
+          <div class="section-label">Dimensions shot</div>
+          <div class="segmented" id="dims-units">
+            <button type="button" data-units="cm" aria-pressed="true">Centimetres</button>
+            <button type="button" data-units="in" aria-pressed="false">Inches</button>
+          </div>
+          <label class="toggle-row dims-toggle">
+            <div>
+              Person for scale
+              <small>A 5′9″ (179.8 cm) silhouette next to the model</small>
+            </div>
+            <div class="switch">
+              <input type="checkbox" id="dims-person" checked />
+              <span></span>
+            </div>
+          </label>
+          <div class="caption">Sizes are measured from the model file, so it must be modelled at real size (1 unit = 1 metre for GLB). Width is left–right, depth is front–back.</div>
         </section>
 
         <section>

@@ -78,6 +78,14 @@ export const VIEWS = {
     lens: 60,
     frame: 0.3,
   },
+  dimensions: {
+    label: 'Dimensions',
+    description: 'Size guide with a 5′9″ person',
+    kind: 'dimensions',
+    rotate: -32,
+    height: 9,
+    lens: 50,
+  },
 };
 
 export const VIEW_ORDER = Object.keys(VIEWS);
@@ -240,6 +248,15 @@ export function computeViewCamera(key, camera, framing, lensOverride = null) {
   const lens = lensOverride ?? view.lens;
   camera.fov = fovFromLens(lens);
   camera.updateProjectionMatrix();
+
+  if (view.kind === 'dimensions') {
+    // Frames the model together with its arrows and the person (framing.dimsBox,
+    // from render/dimensions.js), so nothing of the size guide is cut off
+    const box = framing.dimsBox || framing.box;
+    const target = box.getCenter(new Vector3());
+    const distance = fitBoxDistance(camera, target, view.rotate, view.height, box, 0.05);
+    return { target, rotate: view.rotate, height: view.height, distance, lens };
+  }
 
   if (view.kind === 'full') {
     const target = new Vector3(0, framing.size.y * 0.45, 0);

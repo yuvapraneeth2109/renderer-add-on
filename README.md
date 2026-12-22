@@ -17,6 +17,7 @@ Built with Vite, three.js `0.187`, [`three-gpu-pathtracer`](https://github.com/g
 | 5 | Hand closeup | Armrest detail from above (the arm's top surface is found automatically by ray casting) |
 | 6 | Left closeup | Detail of the left side |
 | 7 | Right closeup | Detail of the right side |
+| 8 | Dimensions | Size guide like a product listing: height, depth and width arrows with the real measurements from the model file, plus a 5′9″ (179.8 cm) person for scale |
 
 - Full shots are framed **tightly** with the real perspective projection of the model's box, so every model — tall, wide, tiny or huge — fills the frame the same way.
 - The model is auto-centred, stood on the floor and placed on a **seamless studio cyclorama** that turns with the camera, so every angle (including the back) has a clean background.
@@ -24,7 +25,16 @@ Built with Vite, three.js `0.187`, [`three-gpu-pathtracer`](https://github.com/g
 - A `.usdc` / `.gltf` whose textures are separate files: drop the model **together with its textures (or its whole folder)** — they're matched by file name. Missing textures are reported and left out instead of breaking the render. `.glb` and `.usdz` carry their textures inside, so they always just work.
 - Output sizes: 2048² (default), 1024², 1920×1080, 1600×2000, 4K, or any custom size via `?size=1200x900`.
 - Quality: Draft (64 spp), High (384 spp), Ultra (1024 spp), or **Custom** — type any number of samples per pixel (1–16384, quick picks 128 / 256 / 512 / 2048) + AI denoise. The caption tells you what that count looks like and how long it takes compared with High; your custom number is remembered. More samples = less grain but proportionally longer renders.
-- Backgrounds: Studio grey, White, Warm.
+- Backgrounds: Studio grey, White, Warm, or **Transparent** — a PNG with a see-through background (alpha). The studio is still there for the lighting and reflections, but invisible to the camera, so the product looks exactly as lit as on the other backgrounds; there's no floor shadow. The 3D view shows a checkerboard, and file names end in `-transparent`.
+
+### Dimensions shot
+
+Tick **Dimensions** (angle 8) to get a size-guide image like a furniture listing:
+- Front-left camera with the model on the right and a 5′9″ (179.8 cm) person silhouette on the left for scale.
+- Arrows for **height** (at the back corner), **depth** (along the left side) and **width** (along the front), drawn in perspective along the model's edges.
+- The numbers come from the model file's real size (its visible bounding box, rounded to the nearest cm or inch). The model must be at real scale — for GLB, 1 unit = 1 metre; USD units are converted automatically.
+- Options (appear when Dimensions is ticked or shown): **Centimetres / Inches**, and **Person for scale** on/off.
+- The 3D view shows the arrows and person exactly as they'll appear; they're drawn onto the finished render at full resolution (also on transparent PNGs).
 - Delivery: separate PNGs (downloaded as each finishes) or one ZIP. Every finished render also has its own **Save** button and a **Download all (ZIP)** button, so nothing is lost if the browser blocks a download.
 - Cancel at any time; the screen is kept awake while rendering; leaving the page mid-render asks for confirmation.
 
@@ -147,11 +157,12 @@ The server hosting the model must allow CORS.
 
 | Option | Values | Default |
 |--------|--------|---------|
-| `angles` | `front, back, threeQuarter, side, handCloseup, leftCloseup, rightCloseup` | none ticked |
+| `angles` | `front, back, threeQuarter, side, handCloseup, leftCloseup, rightCloseup, dimensions` | none ticked |
 | `size` | `square`, `square1k`, `fhd`, `portrait`, `uhd`, or `"WxH"` | `square` |
 | `quality` | `draft`, `high`, `ultra`, `custom` | `high` |
 | `samples` | custom samples per pixel, e.g. `600` (sets quality to `custom`) | — |
-| `background` | `studio`, `white`, `warm` | `studio` |
+| `background` | `studio`, `white`, `warm`, `transparent` | `studio` |
+| `dimensions` | Dimensions shot options: `{ units: 'cm' \| 'in', person: true \| false }` (URL: `units=in`, `person=0`) | `{ units: 'cm', person: true }` |
 | `delivery` | `files`, `zip` | `files` |
 | `autoRender` | `true` → start rendering the given angles immediately | `false` |
 | `mode` | `popup` (new tab) or `modal` (full-screen overlay in the designer) | `popup`, falls back to `modal` if the popup is blocked |
@@ -197,6 +208,7 @@ renderer-add-on/
 │   └── render/
 │       ├── views.js           The 7 camera angles + framing math
 │       ├── customCameras.js   "Add camera" cameras: validation + saving per model
+│       ├── dimensions.js      Dimensions shot: arrows, labels and person, projected in 3D
 │       ├── modelLoader.js     GLB / glTF / USDC / USDZ / USDA loading (format sniffed from bytes)
 │       ├── download.js        PNG + ZIP downloads
 │       └── Backdrop.js        Seamless studio cyclorama

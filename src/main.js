@@ -12,7 +12,9 @@
 //   size=square|fhd|portrait|uhd|square1k
 //   quality=draft|high|ultra|custom
 //   samples=600                      custom samples per pixel (implies quality=custom)
-//   background=studio|white|warm
+//   background=studio|white|warm|transparent
+//   units=cm|in                      numbers on the Dimensions shot
+//   person=0                         Dimensions shot without the 5′9″ person
 //   delivery=files|zip
 //   autoRender=1                     start rendering as soon as the model is ready
 
@@ -65,6 +67,7 @@ import {
   storageKey,
 } from './render/customCameras.js';
 import { canvasToPngBlob, downloadBlob, downloadZip, slugify } from './render/download.js';
+import { dimensionLayout, drawDimensionOverlay } from './render/dimensions.js';
 import { isEmbedded, listenForModels, postToHost } from './bridge.js';
 
 // ---------------------------------------------------------------------------
@@ -135,7 +138,14 @@ const BACKGROUNDS = {
   studio: { label: 'Studio', color: 0xe4e4e8 },
   white: { label: 'White', color: 0xffffff },
   warm: { label: 'Warm', color: 0xe9e1d6 },
+  // PNG with see-through background. The studio is still there for the light
+  // (and reflections) but is invisible to the camera: the path tracer's "matte".
+  transparent: { label: 'Transparent', color: 0xe4e4e8, transparent: true },
 };
+
+function isTransparent() {
+  return !!BACKGROUNDS[state.background]?.transparent;
+}
 
 // While previewing, fewer samples keep the GPU (and laptop fans) calm.
 const PREVIEW_MAX_SAMPLES = 128;
@@ -168,6 +178,8 @@ const state = {
   customSamples: cleanSamples(params.get('samples')) || storedCustomSamples() || DEFAULT_CUSTOM_SAMPLES,
   size: addCustomSize(params.get('size')) || pick(params.get('size'), SIZES, 'square'),
   background: pick(params.get('background'), BACKGROUNDS, 'studio'),
+  dimsUnits: params.get('units') === 'in' ? 'in' : 'cm', // Dimensions shot
+  dimsPerson: params.get('person') !== '0',
   delivery: params.get('delivery') === 'zip' ? 'zip' : 'files',
   exposure: 1.0,
   denoise: true,
@@ -238,6 +250,10 @@ const ui = {
   samplesRow: $('samples-row'),
   samplesInput: $('samples-input'),
   backgroundButtons: $('background-buttons'),
+  backgroundCaption: $('background-caption'),
+  dimsSection: $('dims-section'),
+  dimsUnits: $('dims-units'),
+  dimsPerson: $('dims-person'),
   exposure: $('exposure'),
   exposureValue: $('exposure-value'),
   denoise: $('denoise-toggle'),
@@ -373,7 +389,7 @@ async function initRenderer() {
   controls.addEventListener('change', onUserMovedCamera);
 
   scene = new Scene();
-  scene.background = new Color(BACKGROUNDS[state.background].color);
+  applyBackground();
 
   try {
     const envMap = await new HDRLoader().loadAsync(ENV_URL);
@@ -415,7 +431,12 @@ function animate(time = performance.now()) {
     if (quickDirty || time - lastQuickDraw > 250) {
       try {
         quickRenderer.toneMappingExposure = state.exposure;
+        // Transparent: the 3D view hides the studio so you see the checkerboard,
+        // like the final PNG (the path tracer keeps it for the light)
+        const hideStudio = isTransparent() && backdropPivot;
+        if (hideStudio) backdropPivot.visible = false;
         quickRenderer.render(scene, camera);
+        if (hideStudio) backdropPivot.visible = true;
         quickDirty = false;
         lastQuickDraw = time;
       } catch (err) {
@@ -784,6 +805,7 @@ function placeModel() {
     minDistance: radius * 0.12,
     maxDistance: radius * 10,
   };
+  updateDimsLayout();
 
   camera.near = Math.max(radius * 0.002, 1e-4);
   camera.far = radius * 200;
@@ -801,6 +823,7 @@ function placeModel() {
     height: Math.max(size.y * 4, span * 4),
     color: BACKGROUNDS[state.background].color,
   });
+  backdrop.material.matte = isTransparent();
   backdrop.position.set(0, -radius * 0.0005, -wallDistance);
   backdropPivot = new Group();
   backdropPivot.name = 'BackdropPivot';
@@ -895,6 +918,7 @@ function applyView(key, { fromUser = false } = {}) {
 
 function setPreviewView(key) {
   state.previewView = key;
+  queueMicrotask(drawDimsPreview);
   for (const row of allRows()) {
     row.classList.toggle('previewing', row.dataset.view === key);
   }
@@ -949,7 +973,8 @@ function usingRasterPreview() {
 function getQuickRenderer() {
   if (quickRenderer) return quickRenderer;
   try {
-    quickRenderer = new WebGLRenderer({ antialias: true, alpha: false, powerPreference: 'high-performance' });
+    quickRenderer = new WebGLRenderer({ antialias: true, alpha: true, powerPreference: 'high-performance' });
+    quickRenderer.setClearColor(0x000000, 0); // see-through where there is no background
     quickRenderer.toneMapping = ACESFilmicToneMapping;
     quickRenderer.outputColorSpace = SRGBColorSpace;
     const canvas = quickRenderer.domElement;
@@ -995,6 +1020,90 @@ function syncQuickCanvas() {
   canvas.style.left = `${main.offsetLeft}px`;
   canvas.style.top = `${main.offsetTop}px`;
   quickDirty = true;
+  drawDimsPreview();
+}
+
+// --- Dimensions shot -------------------------------------------------------
+
+// Re-measures the size guide (arrows, labels, person) for the current model
+function updateDimsLayout() {
+  if (!framing) return;
+  const layout = dimensionLayout(framing, { person: state.dimsPerson, units: state.dimsUnits });
+  framing.dimsLayout = layout;
+  framing.dimsBox = layout.box;
+}
+
+let dimsCanvas = null;
+
+// Draws the size guide over the frame while the Dimensions shot is shown,
+// so you see exactly what the PNG will contain.
+function syncDimsSection() {
+  if (ui.dimsSection) ui.dimsSection.hidden = !(state.selected.has('dimensions') || state.previewView === 'dimensions');
+}
+
+function drawDimsPreview() {
+  syncDimsSection();
+  const key = state.batch ? state.batch.current?.key : state.previewView;
+  const show = !!framing?.dimsLayout && key === 'dimensions' && sceneReady;
+  if (!show) {
+    if (dimsCanvas) dimsCanvas.hidden = true;
+    return;
+  }
+  if (!dimsCanvas) {
+    dimsCanvas = document.createElement('canvas');
+    dimsCanvas.className = 'dims-canvas';
+    dimsCanvas.style.pointerEvents = 'none';
+    ui.stage.appendChild(dimsCanvas);
+  }
+  const main = renderer.domElement;
+  const w = main.clientWidth;
+  const h = main.clientHeight;
+  const ratio = Math.min(window.devicePixelRatio || 1, 2);
+  dimsCanvas.hidden = false;
+  dimsCanvas.width = Math.max(1, Math.round(w * ratio));
+  dimsCanvas.height = Math.max(1, Math.round(h * ratio));
+  dimsCanvas.style.width = `${w}px`;
+  dimsCanvas.style.height = `${h}px`;
+  dimsCanvas.style.left = `${main.offsetLeft}px`;
+  dimsCanvas.style.top = `${main.offsetTop}px`;
+  const ctx = dimsCanvas.getContext('2d');
+  ctx.clearRect(0, 0, dimsCanvas.width, dimsCanvas.height);
+  drawDimensionOverlay(ctx, camera, framing.dimsLayout, dimsCanvas.width, dimsCanvas.height);
+}
+
+// Puts the size guide onto the finished render (same camera, full resolution)
+async function composeDimensions(blob, w, h) {
+  const bitmap = await createImageBitmap(blob);
+  const canvas = document.createElement('canvas');
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext('2d');
+  ctx.drawImage(bitmap, 0, 0, w, h);
+  bitmap.close?.();
+  drawDimensionOverlay(ctx, camera, framing.dimsLayout, w, h);
+  return canvasToPngBlob(canvas);
+}
+
+// --- Background --------------------------------------------------------------
+
+function applyBackground() {
+  const bg = BACKGROUNDS[state.background];
+  if (scene) scene.background = bg.transparent ? null : new Color(bg.color);
+  if (backdrop) {
+    backdrop.material.color.set(bg.color);
+    backdrop.material.matte = !!bg.transparent;
+  }
+  document.body.classList.toggle('bg-transparent', !!bg.transparent);
+  if (ui.backgroundCaption) {
+    ui.backgroundCaption.textContent = bg.transparent
+      ? 'PNG with a see-through background. The studio still lights the model, but there is no floor shadow.'
+      : '';
+  }
+  quickDirty = true;
+  if (tracerReady && pathTracer && !usingRasterPreview()) {
+    pathTracer.updateMaterials();
+    pathTracer.updateEnvironment();
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -1120,6 +1229,7 @@ async function startBatch(keysOverride = null) {
   // Bring the path tracer up to date with what was changed in the 3D view
   pathTracer.updateMaterials();
   pathTracer.updateTransforms();
+  pathTracer.updateEnvironment();
   pathTracer.maxSamples = currentSamples();
   pathTracer.setDenoiser(state.denoise ? denoiser : null);
 
@@ -1133,10 +1243,13 @@ async function startBatch(keysOverride = null) {
     markAngleRow(key);
 
     setCamera(shotCamera(key));
+    drawDimsPreview();
 
     let blob;
     try {
       blob = await waitForCapture(batch);
+      // The camera hasn't moved since the capture, so the size guide lines up
+      if (key === 'dimensions') blob = await composeDimensions(blob, w, h);
     } catch (err) {
       if (err?.name === 'AbortError') break;
       console.error(err);
@@ -1144,7 +1257,8 @@ async function startBatch(keysOverride = null) {
       continue;
     }
 
-    const filename = `${slug}-${shotIndex(key)}-${slugify(shotLabel(key), 'camera')}-${w}x${h}.png`;
+    const suffix = isTransparent() ? '-transparent' : '';
+    const filename = `${slug}-${shotIndex(key)}-${slugify(shotLabel(key), 'camera')}-${w}x${h}${suffix}.png`;
     batch.results.push({ key, filename, blob });
     setResultDone(key, filename, blob);
     setStatus(`Saved ${shotLabel(key)} · ${i + 1} of ${keys.length}`, (i + 1) / keys.length);
@@ -1489,16 +1603,30 @@ function buildPanel() {
   updateQualityUI();
 
   // Background
-  buildSegmented(ui.backgroundButtons, BACKGROUNDS, 'background', () => {
-    const color = BACKGROUNDS[state.background].color;
-    scene?.background?.set(color);
-    if (backdrop) {
-      backdrop.material.color.set(color);
-      if (tracerReady && !usingRasterPreview()) pathTracer.updateMaterials();
-    }
-    if (tracerReady && !usingRasterPreview()) pathTracer.updateEnvironment();
-    quickDirty = true;
+  buildSegmented(ui.backgroundButtons, BACKGROUNDS, 'background', applyBackground);
+  applyBackground();
+
+  // Dimensions shot options
+  const syncDimsButtons = () => {
+    syncPressed(ui.dimsUnits, 'data-units', state.dimsUnits);
+    ui.dimsPerson.checked = state.dimsPerson;
+  };
+  ui.dimsUnits.addEventListener('click', (e) => {
+    const btn = e.target.closest('button[data-units]');
+    if (!btn || btn.disabled) return;
+    state.dimsUnits = btn.dataset.units;
+    syncDimsButtons();
+    updateDimsLayout();
+    drawDimsPreview();
   });
+  ui.dimsPerson.addEventListener('change', () => {
+    state.dimsPerson = ui.dimsPerson.checked;
+    updateDimsLayout();
+    // The framing depends on the person, so re-frame if the shot is showing
+    if (state.previewView === 'dimensions' && !state.batch) applyView('dimensions');
+    else drawDimsPreview();
+  });
+  syncDimsButtons();
 
   // Brightness (tone-mapping exposure — no re-render needed)
   ui.exposure.addEventListener('input', () => {
@@ -1628,6 +1756,7 @@ function updateQualityUI({ keepInput = false } = {}) {
 }
 
 function updateRenderButton() {
+  syncDimsSection();
   const n = state.selected.size;
   if (sceneReady && !state.batch && !state.cameraMode && !holdStatus && ui.statusText.textContent.startsWith('Ready')) showReadyStatus();
   const [w, h] = SIZES[state.size].size;
@@ -1642,6 +1771,8 @@ function setControlsEnabled(enabled) {
     ...ui.qualityButtons.querySelectorAll('button'),
     ...ui.samplesRow.querySelectorAll('input, button'),
     ...ui.backgroundButtons.querySelectorAll('button'),
+    ...ui.dimsUnits.querySelectorAll('button'),
+    ui.dimsPerson,
     ...ui.deliveryButtons.querySelectorAll('button'),
     ui.sizeSelect,
     ui.selectAll,
@@ -1689,7 +1820,15 @@ function applyOptions(options = {}) {
   if (BACKGROUNDS[options.background]) {
     state.background = options.background;
     syncPressed(ui.backgroundButtons, 'data-value', state.background);
-    scene?.background?.set(BACKGROUNDS[state.background].color);
+    applyBackground();
+  }
+  // Dimensions shot: { units: 'cm' | 'in', person: true | false }
+  if (options.dimensions && typeof options.dimensions === 'object') {
+    if (options.dimensions.units === 'in' || options.dimensions.units === 'cm') state.dimsUnits = options.dimensions.units;
+    if (typeof options.dimensions.person === 'boolean') state.dimsPerson = options.dimensions.person;
+    syncPressed(ui.dimsUnits, 'data-units', state.dimsUnits);
+    ui.dimsPerson.checked = state.dimsPerson;
+    updateDimsLayout();
   }
   if (options.delivery === 'zip' || options.delivery === 'files') {
     state.delivery = options.delivery;

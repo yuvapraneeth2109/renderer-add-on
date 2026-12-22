@@ -28,7 +28,7 @@
 const PROTOCOL = 'renderer-addon';
 const READY_TIMEOUT_MS = 45_000;
 
-export const ANGLES = ['front', 'back', 'threeQuarter', 'side', 'handCloseup', 'leftCloseup', 'rightCloseup'];
+export const ANGLES = ['front', 'back', 'threeQuarter', 'side', 'handCloseup', 'leftCloseup', 'rightCloseup', 'dimensions'];
 
 /**
  * @typedef {Object} StudioRenderOptions
@@ -39,7 +39,8 @@ export const ANGLES = ['front', 'back', 'threeQuarter', 'side', 'handCloseup', '
  * @property {'square'|'square1k'|'fhd'|'portrait'|'uhd'} [size]
  * @property {'draft'|'high'|'ultra'|'custom'} [quality]
  * @property {number} [samples]     Custom samples per pixel (1–16384); sets quality to 'custom'.
- * @property {'studio'|'white'|'warm'} [background]
+ * @property {'studio'|'white'|'warm'|'transparent'} [background]  'transparent' = PNG with alpha
+ * @property {{units?: 'cm'|'in', person?: boolean}} [dimensions]  Options for the Dimensions shot
  * @property {'files'|'zip'} [delivery]
  * @property {boolean} [autoRender]  Start rendering the pre-ticked angles straight away.
  * @property {Array<{name?: string, position: number[], target: number[], lens?: number}>} [cameras]
@@ -212,7 +213,7 @@ export function addStudioRenderButton(container, getModel, options = {}) {
 
 function pickOptions(o) {
   const out = {};
-  for (const key of ['angles', 'cameras', 'size', 'quality', 'samples', 'background', 'delivery', 'autoRender']) {
+  for (const key of ['angles', 'cameras', 'size', 'quality', 'samples', 'background', 'dimensions', 'delivery', 'autoRender']) {
     if (o[key] !== undefined) out[key] = o[key];
   }
   return out;
