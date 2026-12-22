@@ -312,7 +312,19 @@ export function computeViewCamera(key, camera, framing, lensOverride = null) {
     const box = framing.dimsBox || framing.box;
     // Eye a little above the top of the product, looking level (verticals upright)
     const eyeY = clamp(framing.size.y * 1.3, framing.size.y * 0.6, 1.6);
-    return { ...fitShiftedView(camera, view.rotate, eyeY, box, 0.045), lens };
+    // Every label should sit in a gap in its arrow. On a wide, shallow product
+    // the depth arrow is short from the standard angle, so the camera turns a
+    // little further to the side until it's long enough (labelSlack >= 1).
+    let best = null;
+    for (const rotate of [view.rotate, view.rotate - 4, view.rotate - 8, view.rotate - 12, view.rotate - 16]) {
+      const shot = fitShiftedView(camera, rotate, eyeY, box, 0.045);
+      const slack = framing.dimsLabelSlack ? framing.dimsLabelSlack(camera) : Infinity;
+      if (slack >= 1) return { ...shot, lens };
+      if (!best || slack > best.slack) best = { shot, slack };
+    }
+    // Still too short (very small or unusual products): the closest fit; any
+    // label that can't sit in its gap is placed beside its line instead.
+    return { ...best.shot, lens };
   }
 
   if (view.kind === 'full') {

@@ -67,7 +67,7 @@ import {
   storageKey,
 } from './render/customCameras.js';
 import { canvasToPngBlob, downloadBlob, downloadZip, slugify } from './render/download.js';
-import { dimensionLayout, drawDimensionOverlay } from './render/dimensions.js';
+import { dimensionLayout, drawDimensionOverlay, labelSlack } from './render/dimensions.js';
 import { isEmbedded, listenForModels, postToHost } from './bridge.js';
 
 // ---------------------------------------------------------------------------
@@ -413,6 +413,20 @@ async function initRenderer() {
   if (params.has('debug')) window.studioRender = { renderer, pathTracer, camera, controls, scene, state, enterCameraMode, saveCustomCamera, get framing() { return framing; } };
 
   new ResizeObserver(() => requestAnimationFrame(applyCanvasSize)).observe(ui.stage);
+  // Browser zoom or moving the window to another display changes the pixel
+  // density; redraw at the new density so the 3D view and labels stay sharp.
+  const watchPixelRatio = () => {
+    try {
+      const mq = window.matchMedia(`(resolution: ${window.devicePixelRatio || 1}dppx)`);
+      mq.addEventListener('change', () => {
+        applyCanvasSize();
+        watchPixelRatio();
+      }, { once: true });
+    } catch {
+      // very old browsers: the ResizeObserver still covers resizes
+    }
+  };
+  watchPixelRatio();
   applyCanvasSize();
   renderer.setAnimationLoop(animate);
   return true;
@@ -1044,6 +1058,7 @@ function updateDimsLayout() {
   const layout = dimensionLayout(framing, { person: state.dimsPerson, units: state.dimsUnits });
   framing.dimsLayout = layout;
   framing.dimsBox = layout.box;
+  framing.dimsLabelSlack = (cam) => labelSlack(layout, cam);
 }
 
 

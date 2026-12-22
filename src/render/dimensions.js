@@ -54,10 +54,12 @@ export function dimensionLayout(framing, { person = true, units = 'cm' } = {}) {
   let figure = null;
   if (person) {
     // Close beside the model, like a real size guide, with clear space to the
-    // height arrow. Slightly towards the back, level with that arrow.
-    const gap = 0.2 + maxDim * 0.04;
+    // height arrow. The person stands on the same back line as that arrow, so
+    // the space between them holds whichever way the camera is turned (anything
+    // further forward slides right on screen as the camera turns to the side).
+    const gap = 0.22 + maxDim * 0.05;
     const x = sideX - gap - PERSON_HALF_WIDTH_M;
-    const z = z0 + (z1 - z0) * 0.3;
+    const z = z0;
     const arrowX = x - PERSON_HALF_WIDTH_M - 0.2;
     figure = {
       foot: new Vector3(x, y0, z),
@@ -70,7 +72,8 @@ export function dimensionLayout(framing, { person = true, units = 'cm' } = {}) {
   box.expandByScalar(off * 0.35);
   box.min.y = Math.max(box.min.y, y0);
 
-  return { arrows, figure, box };
+  // centre: where the product is, so a label that has to sit beside its line goes on the far side
+  return { arrows, figure, box, centre: b.getCenter(new Vector3()) };
 }
 
 // ---------------------------------------------------------------------------
@@ -105,9 +108,66 @@ function setFont(ctx, s) {
   if ('letterSpacing' in ctx) ctx.letterSpacing = `${(s.fontSize * 0.03).toFixed(2)}px`;
 }
 
+// Line, arrowhead and label sizes for an image of this size. Everything scales
+// with the image, so a 1024 and a 4K render look the same.
+function overlayStyle(width, height) {
+  const unit = Math.min(width, height);
+  const fontSize = unit * 0.0215;
+  return {
+    line: Math.max(1, unit * 0.0027),
+    headLen: unit * 0.0175,
+    headHalf: unit * 0.0062,
+    fontSize,
+    font: `700 ${fontSize}px Arial, "Helvetica Neue", Helvetica, sans-serif`,
+    // A hairline outline in the same ink makes the bold labels a touch heavier.
+    // Left out at small sizes, where it would only soften the letters.
+    textStroke: fontSize >= 18 ? fontSize * 0.045 : 0,
+  };
+}
+
+// Room an arrow needs to carry its label in a gap: label + padding + both heads
+function neededLength(textW, s) {
+  return textW + s.fontSize * 1.3 + s.headLen * 4;
+}
+
+function allArrows(layout) {
+  return layout.figure ? [...layout.arrows, layout.figure.arrow] : layout.arrows;
+}
+
+let measureContext = null;
+function getMeasureContext() {
+  if (!measureContext) {
+    const canvas = typeof OffscreenCanvas !== 'undefined' ? new OffscreenCanvas(8, 8) : document.createElement('canvas');
+    measureContext = canvas.getContext('2d');
+  }
+  return measureContext;
+}
+
+// How well the labels fit, for this camera: the shortest arrow's length divided
+// by the length it needs for its label to sit in a gap. 1 or more = all fit.
+// (Only proportions matter, so an image 1000 units tall is used.)
+export function labelSlack(layout, camera) {
+  camera.updateMatrixWorld(true);
+  const height = 1000;
+  const width = 1000 * camera.aspect;
+  const s = overlayStyle(width, height);
+  const ctx = getMeasureContext();
+  setFont(ctx, s);
+  let worst = Infinity;
+  for (const arrow of allArrows(layout)) {
+    const A = project(arrow.a, camera, width, height);
+    const B = project(arrow.b, camera, width, height);
+    const len = Math.hypot(B.x - A.x, B.y - A.y);
+    worst = Math.min(worst, len / neededLength(ctx.measureText(arrow.label).width, s));
+  }
+  return worst;
+}
+
 // A double-headed arrow with its label in a clean gap in the middle, turned
-// along the line (never upside down).
-function drawArrow(ctx, A, B, label, s) {
+// along the line (never upside down). If the arrow is too short for that, the
+// line stays whole and the label sits beside it, on the side away from the
+// product (`away` = the product's centre on screen), clear of line and model.
+function drawArrow(ctx, A, B, label, s, away) {
   const dx = B.x - A.x;
   const dy = B.y - A.y;
   const len = Math.hypot(dx, dy);
@@ -117,16 +177,14 @@ function drawArrow(ctx, A, B, label, s) {
   setFont(ctx, s);
   const textW = ctx.measureText(label).width;
   const gap = textW + s.fontSize * 1.3;
-  const inGap = gap < len - s.headLen * 4;
+  const inGap = len >= neededLength(textW, s);
   const inset = s.headLen * 0.7; // the line stops inside the arrowhead
 
   ctx.lineWidth = s.line;
   ctx.lineCap = 'butt';
   ctx.beginPath();
   const at = (t) => ({ x: A.x + dir.x * t, y: A.y + dir.y * t });
-  const segs = inGap
-    ? [[inset, len / 2 - gap / 2], [len / 2 + gap / 2, len - inset]]
-    : [[inset, len - inset]];
+  const segs = inGap ? [[inset, len / 2 - gap / 2], [len / 2 + gap / 2, len - inset]] : [[inset, len - inset]];
   for (const [t0, t1] of segs) {
     const p0 = at(t0);
     const p1 = at(t1);
@@ -140,14 +198,24 @@ function drawArrow(ctx, A, B, label, s) {
   let angle = Math.atan2(dy, dx);
   if (angle > Math.PI / 2) angle -= Math.PI;
   if (angle < -Math.PI / 2) angle += Math.PI;
-  const mid = at(len / 2);
+  let pos = at(len / 2);
+  if (!inGap) {
+    // Perpendicular to the line, pointing away from the product
+    let nx = -dir.y;
+    let ny = dir.x;
+    if (away && nx * (pos.x - away.x) + ny * (pos.y - away.y) < 0) {
+      nx = -nx;
+      ny = -ny;
+    }
+    const clearance = s.fontSize * 0.62 + s.headHalf + s.line;
+    pos = { x: pos.x + nx * clearance, y: pos.y + ny * clearance };
+  }
   ctx.save();
-  ctx.translate(mid.x, mid.y);
+  ctx.translate(pos.x, pos.y);
   ctx.rotate(angle);
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
-  // Short arrows: the label sits just beside the line instead of in a gap
-  const ty = inGap ? s.fontSize * 0.04 : -s.fontSize * 0.95;
+  const ty = s.fontSize * 0.04;
   if (s.textStroke) {
     ctx.lineWidth = s.textStroke;
     ctx.lineJoin = 'round';
@@ -173,18 +241,8 @@ function drawFigure(ctx, foot, heightPx, personImage) {
 // `camera` must be the camera the image was (or will be) rendered with.
 export function drawDimensionOverlay(ctx, camera, layout, width, height, { color = INK, personImage = null } = {}) {
   camera.updateMatrixWorld(true);
-  // Everything scales with the image, so a 1024 and a 4K render look the same
-  const unit = Math.min(width, height);
-  const fontSize = unit * 0.0215;
-  const style = {
-    line: Math.max(1, unit * 0.0027),
-    headLen: unit * 0.0175,
-    headHalf: unit * 0.0062,
-    fontSize,
-    font: `700 ${fontSize}px Arial, "Helvetica Neue", Helvetica, sans-serif`,
-    // A hairline outline in the same ink makes the bold labels a touch heavier
-    textStroke: fontSize * 0.045,
-  };
+  const style = overlayStyle(width, height);
+  const away = layout.centre ? project(layout.centre, camera, width, height) : null;
 
   ctx.save();
   ctx.fillStyle = color;
@@ -193,7 +251,7 @@ export function drawDimensionOverlay(ctx, camera, layout, width, height, { color
   ctx.imageSmoothingQuality = 'high';
 
   for (const arrow of layout.arrows) {
-    drawArrow(ctx, project(arrow.a, camera, width, height), project(arrow.b, camera, width, height), arrow.label, style);
+    drawArrow(ctx, project(arrow.a, camera, width, height), project(arrow.b, camera, width, height), arrow.label, style, away);
   }
 
   if (layout.figure) {
@@ -201,7 +259,8 @@ export function drawDimensionOverlay(ctx, camera, layout, width, height, { color
     const head = project(layout.figure.head, camera, width, height);
     drawFigure(ctx, foot, Math.max(1, foot.y - head.y), personImage);
     const a = layout.figure.arrow;
-    drawArrow(ctx, project(a.a, camera, width, height), project(a.b, camera, width, height), a.label, style);
+    // The person's label goes on the far side from the person
+    drawArrow(ctx, project(a.a, camera, width, height), project(a.b, camera, width, height), a.label, style, foot);
   }
   ctx.restore();
 }
