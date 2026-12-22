@@ -30,7 +30,7 @@ Built with Vite, three.js `0.187`, [`three-gpu-pathtracer`](https://github.com/g
 ### Dimensions shot
 
 Tick **Dimensions** (angle 8) to get a size-guide image like a furniture listing:
-- Front-left camera with the model on the right and a 5′9″ (179.8 cm) person silhouette — a man in a suit, hands in pockets — on the left for scale.
+- Front-left camera with the model on the right and a 5′9″ (179.8 cm) person — the man in a suit, hands in pockets, from your Photoshop design (`public/person.png`) — on the left for scale. To change the built-in figure, replace `public/person.png` with any tightly cropped transparent PNG of a person (feet at the bottom edge, top of head at the top edge).
 - The camera is kept **level** and the frame is shifted instead (like a photographer's shift lens), so the person, the height arrows and the model's verticals stay perfectly upright.
 - Arrows for **height** (at the back corner), **depth** (along the left side) and **width** (along the front), drawn in perspective along the model's edges: thin crisp lines, slim notched arrowheads, bold labels in a gap in the line, and clear space from the model.
 - **Your own person image:** under *Dimensions shot → Person image → Upload…* pick a PNG / SVG / WebP / JPG of a figure. A plain light background is removed automatically, it's cropped to the figure and scaled to exactly 179.8 cm. It's remembered in your browser; *Use the built-in silhouette* switches back.
@@ -211,11 +211,12 @@ renderer-add-on/
 │       ├── views.js           The 7 camera angles + framing math
 │       ├── customCameras.js   "Add camera" cameras: validation + saving per model
 │       ├── dimensions.js      Dimensions shot: arrows, labels and person, projected in 3D
-│       ├── person.js          The built-in 5′9″ silhouette (vector, original drawing)
+│       ├── person.js          Vector fallback figure (used only if person.png can't load)
 │       ├── modelLoader.js     GLB / glTF / USDC / USDZ / USDA loading (format sniffed from bytes)
 │       ├── download.js        PNG + ZIP downloads
 │       └── Backdrop.js        Seamless studio cyclorama
 └── public/
+    ├── person.png             The 5′9″ figure for the Dimensions shot (from your PSD)
     ├── studio.hdr             Studio lighting
     ├── denoise/               OIDN denoiser weights (Apache-2.0, see LICENSE file)
     └── decoders/              Draco + Basis (KTX2) decoders for compressed glTF

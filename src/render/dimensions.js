@@ -11,7 +11,7 @@ import { clamp } from './views.js';
 import { fillPerson } from './person.js';
 
 export const PERSON_HEIGHT_M = 1.798; // 5′9″
-const PERSON_HALF_WIDTH_M = 0.26;
+const PERSON_HALF_WIDTH_M = 0.28; // the figure (public/person.png) is 0.30 × its height wide
 const INK = '#111111';
 
 // The numbers on the arrows, from the measured size (metres)
@@ -147,12 +147,19 @@ function drawArrow(ctx, A, B, label, s) {
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
   // Short arrows: the label sits just beside the line instead of in a gap
-  ctx.fillText(label, 0, inGap ? s.fontSize * 0.04 : -s.fontSize * 0.95);
+  const ty = inGap ? s.fontSize * 0.04 : -s.fontSize * 0.95;
+  if (s.textStroke) {
+    ctx.lineWidth = s.textStroke;
+    ctx.lineJoin = 'round';
+    ctx.strokeText(label, 0, ty);
+  }
+  ctx.fillText(label, 0, ty);
   ctx.restore();
 }
 
-// Draws the person: your own image if one was given (see main.js), otherwise
-// the built-in silhouette. Feet at `foot`, `heightPx` tall.
+// Draws the person: an image (your upload, or the built-in figure from
+// public/person.png), or the vector fallback if no image could be loaded.
+// Feet at `foot`, `heightPx` tall.
 function drawFigure(ctx, foot, heightPx, personImage) {
   if (personImage && personImage.width > 0 && personImage.height > 0) {
     const w = heightPx * (personImage.width / personImage.height);
@@ -168,13 +175,15 @@ export function drawDimensionOverlay(ctx, camera, layout, width, height, { color
   camera.updateMatrixWorld(true);
   // Everything scales with the image, so a 1024 and a 4K render look the same
   const unit = Math.min(width, height);
-  const fontSize = unit * 0.0195;
+  const fontSize = unit * 0.0215;
   const style = {
-    line: Math.max(0.75, unit * 0.0019),
-    headLen: unit * 0.0155,
-    headHalf: unit * 0.0052,
+    line: Math.max(1, unit * 0.0027),
+    headLen: unit * 0.0175,
+    headHalf: unit * 0.0062,
     fontSize,
     font: `700 ${fontSize}px Arial, "Helvetica Neue", Helvetica, sans-serif`,
+    // A hairline outline in the same ink makes the bold labels a touch heavier
+    textStroke: fontSize * 0.045,
   };
 
   ctx.save();

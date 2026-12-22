@@ -284,7 +284,9 @@ let tracerReady = false; // the path tracer has the scene (BVH built) — needed
 let tracerPromise = null; // in-flight preparation of the path tracer
 let quickDirty = true; // the 3D view needs redrawing
 let dimsCanvas = null; // size-guide overlay on the 3D view (Dimensions shot)
-let personImage = null; // your own person cut-out (a canvas), or null for the built-in silhouette
+let personImage = null; // your own person cut-out (a canvas), or null for the built-in figure
+let defaultPersonImage = null; // the built-in figure, public/person.png
+let defaultPersonReady = null; // Promise for it
 const PERSON_STORAGE_KEY = 'studio-render:person-image';
 let lastQuickDraw = 0;
 let movingCameraInCode = false;
@@ -1112,7 +1114,7 @@ async function makePersonCutout(blob) {
 
 function setPersonImage(canvas, { save = true, note = null } = {}) {
   personImage = canvas;
-  ui.personNote.textContent = canvas ? note || 'Your image, scaled to 179.8 cm' : 'Built-in silhouette';
+  ui.personNote.textContent = canvas ? note || 'Your image, scaled to 179.8 cm' : 'Built-in figure';
   ui.personReset.hidden = !canvas;
   if (save) {
     try {
@@ -1127,6 +1129,24 @@ function setPersonImage(canvas, { save = true, note = null } = {}) {
     }
   }
   drawDimsPreview();
+}
+
+// The built-in 5′9″ figure. If it can't load, the vector figure in
+// render/person.js is used instead.
+function loadDefaultPerson() {
+  defaultPersonReady = new Promise((resolve) => {
+    const img = new Image();
+    img.onload = () => {
+      defaultPersonImage = img;
+      drawDimsPreview();
+      resolve();
+    };
+    img.onerror = () => {
+      console.warn('Built-in person image failed to load; using the vector figure.');
+      resolve();
+    };
+    img.src = `${BASE}person.png`;
+  });
 }
 
 function restorePersonImage() {
@@ -1181,7 +1201,7 @@ function drawDimsPreview() {
   dimsCanvas.style.top = `${main.offsetTop}px`;
   const ctx = dimsCanvas.getContext('2d');
   ctx.clearRect(0, 0, dimsCanvas.width, dimsCanvas.height);
-  drawDimensionOverlay(ctx, camera, framing.dimsLayout, dimsCanvas.width, dimsCanvas.height, { personImage });
+  drawDimensionOverlay(ctx, camera, framing.dimsLayout, dimsCanvas.width, dimsCanvas.height, { personImage: personImage || defaultPersonImage });
 }
 
 // Puts the size guide onto the finished render (same camera, full resolution)
@@ -1193,7 +1213,8 @@ async function composeDimensions(blob, w, h) {
   const ctx = canvas.getContext('2d');
   ctx.drawImage(bitmap, 0, 0, w, h);
   bitmap.close?.();
-  drawDimensionOverlay(ctx, camera, framing.dimsLayout, w, h, { personImage });
+  await defaultPersonReady;
+  drawDimensionOverlay(ctx, camera, framing.dimsLayout, w, h, { personImage: personImage || defaultPersonImage });
   return canvasToPngBlob(canvas);
 }
 
@@ -1761,6 +1782,7 @@ function buildPanel() {
     }
   });
   ui.personReset.addEventListener('click', () => setPersonImage(null));
+  loadDefaultPerson();
   restorePersonImage();
 
   // Brightness (tone-mapping exposure — no re-render needed)
