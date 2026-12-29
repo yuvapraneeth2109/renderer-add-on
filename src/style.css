@@ -997,6 +997,92 @@ body.bg-transparent .stage canvas:not(.dims-canvas) {
   margin-top: 6px;
 }
 
+/* ---------- Outliner ---------- */
+.outliner {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: 340px;
+  overflow-y: auto;
+  background: var(--surface-2);
+  border-radius: 12px;
+  padding: 6px;
+}
+.part {
+  display: grid;
+  grid-template-columns: 22px minmax(0, 1fr);
+  align-items: center;
+  gap: 2px;
+  min-height: 34px;
+  border-radius: 8px;
+  padding-right: 8px;
+}
+.part:hover {
+  background: rgba(0, 0, 0, 0.04);
+}
+.part-caret {
+  width: 22px;
+  height: 22px;
+  border: none;
+  background: none;
+  color: var(--muted-2);
+  font-size: 12px;
+  cursor: pointer;
+  border-radius: 6px;
+}
+.part-caret.leaf {
+  visibility: hidden;
+}
+.part-label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.part-label input {
+  width: 18px;
+  height: 18px;
+  flex-shrink: 0;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+.part-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.part-meta {
+  margin-left: auto;
+  flex-shrink: 0;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--muted);
+}
+.part-tag {
+  flex-shrink: 0;
+  font-size: 10px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.3px;
+  color: var(--accent);
+  background: #e8f1fc;
+  border-radius: 6px;
+  padding: 2px 6px;
+}
+.part.off .part-name,
+.part.off .part-meta {
+  color: var(--muted);
+  text-decoration: line-through;
+  text-decoration-color: rgba(0, 0, 0, 0.25);
+}
+#outliner-note:empty {
+  display: none;
+}
+
 /* ---------- Phones & small tablets ---------- */
 @media (max-width: 860px) {
   body {

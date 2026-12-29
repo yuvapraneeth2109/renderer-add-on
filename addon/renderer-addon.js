@@ -41,6 +41,8 @@ export const ANGLES = ['front', 'back', 'threeQuarter', 'side', 'handCloseup', '
  * @property {number} [samples]     Custom samples per pixel (1–16384); sets quality to 'custom'.
  * @property {'studio'|'white'|'warm'|'transparent'} [background]  'transparent' = PNG with alpha
  * @property {{units?: 'cm'|'in', person?: boolean}} [dimensions]  Options for the Dimensions shot
+ * @property {Object<string, boolean>} [parts]  Outliner parts on/off by their name in the file,
+ *           e.g. { LF3SR_Open: true, LF3SR_Closed: false } for an open recliner
  * @property {'files'|'zip'} [delivery]
  * @property {boolean} [autoRender]  Start rendering the pre-ticked angles straight away.
  * @property {Array<{name?: string, position: number[], target: number[], lens?: number}>} [cameras]
@@ -51,7 +53,7 @@ export const ANGLES = ['front', 'back', 'threeQuarter', 'side', 'handCloseup', '
  *           Texture / .bin files that sit next to a .usdc or .gltf (matched by file name).
  *           Not needed for .glb or .usdz — those carry their textures inside.
  * @property {(event: {type: string} & Record<string, any>) => void} [onEvent]
- *           Receives 'model-loaded', 'camera-added', 'cameras-changed', 'render-progress',
+ *           Receives 'model-loaded', 'camera-added', 'cameras-changed', 'parts-changed', 'render-progress',
  *           'renders-complete', 'error', 'closed'.
  */
 
@@ -213,7 +215,7 @@ export function addStudioRenderButton(container, getModel, options = {}) {
 
 function pickOptions(o) {
   const out = {};
-  for (const key of ['angles', 'cameras', 'size', 'quality', 'samples', 'background', 'dimensions', 'delivery', 'autoRender']) {
+  for (const key of ['angles', 'cameras', 'parts', 'size', 'quality', 'samples', 'background', 'dimensions', 'delivery', 'autoRender']) {
     if (o[key] !== undefined) out[key] = o[key];
   }
   return out;

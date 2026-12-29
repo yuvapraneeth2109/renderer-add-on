@@ -48,6 +48,16 @@ File names look like `sofa-03-3-4-view-2048x2048.png` (model, angle number, angl
 - **Nothing is path traced until you click Start rendering.** (The renderer quietly prepares the model in the background so the first render starts sooner, but it draws nothing.)
 - While rendering, the stage shows the path-traced image building up. When it's done you're back on the 3D model, with the finished renders listed in the panel.
 
+### Outliner — switch the model's parts on and off
+
+If the model has more than one part, an **Outliner** section lists its groups and parts with the names they have in the file — the same tree as Blender's Outliner (e.g. `LF3SR_Closed`, `LF3SR_Full_View`, `LF3SR_Open` for a recliner). Tick or untick any of them:
+- The 3D view, the measurements on the Dimensions shot, the framing of every angle and the renders all use what's switched on. Switch `…_Closed` off and `…_Open` on to render the recliner open (it gets its own measurements, e.g. 107 × 88 × 142 cm).
+- Groups expand with ▸ to show their parts; a part inside a switched-off group is struck through.
+- **Groups hidden in the file** — Blender exports often "park" a variant (like the open pose) by scaling it to almost nothing. Those start switched off and are tagged:
+  - `pose` — switching on moves it into the pose from the file's animation (exact; GLB exported with animation).
+  - `auto` — the file has no animation for it (common in USD), so it's placed from its matching group: same real-world scale, same floor, centred, back on the same line. Very close, but can be a few cm off against parts shared by both variants.
+- **Reset** restores the file's defaults. Your saved cameras stay the same whichever parts are on.
+
 ### Add camera — frame your own shot
 
 1. Load a model and press **＋ Add camera** (under the angle list). A **Your camera** panel opens on the right.
@@ -169,6 +179,7 @@ The server hosting the model must allow CORS.
 | `autoRender` | `true` → start rendering the given angles immediately | `false` |
 | `mode` | `popup` (new tab) or `modal` (full-screen overlay in the designer) | `popup`, falls back to `modal` if the popup is blocked |
 | `resources` | texture / `.bin` files next to a `.usdc` or `.gltf` (array of `File`, or `{ name, data }`) | — |
+| `parts` | Outliner on/off by name in the file: `{ LF3SR_Open: true, LF3SR_Closed: false }` | file defaults |
 | `cameras` | your own cameras, ticked on arrival: `[{ name, position: [x,y,z], target: [x,y,z], lens }]` — metres, origin = centre of the model's footprint on the floor, +Y up, +Z out of the front | — |
 | `onEvent` | callback: `model-loaded`, `camera-added` `{camera, cameras}`, `cameras-changed` `{cameras}`, `render-progress`, `renders-complete`, `error`, `closed` | — |
 
@@ -210,6 +221,7 @@ renderer-add-on/
 │   └── render/
 │       ├── views.js           The 7 camera angles + framing math
 │       ├── customCameras.js   "Add camera" cameras: validation + saving per model
+│       ├── outliner.js        Outliner: parts tree, parked variants and their real pose
 │       ├── dimensions.js      Dimensions shot: arrows, labels and person, projected in 3D
 │       ├── person.js          Vector fallback figure (used only if person.png can't load)
 │       ├── modelLoader.js     GLB / glTF / USDC / USDZ / USDA loading (format sniffed from bytes)

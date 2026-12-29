@@ -241,6 +241,13 @@ export async function parseModel(buffer, { name = '', renderer, baseUrl = '', re
       const gltf = await loader.parseAsync(data, baseUrl);
       const root = gltf.scene || gltf.scenes?.[0];
       if (!root) throw new Error('The glTF file has no scene.');
+      // three.js tidies node names ("Seat.001" becomes "Seat001"); keep the
+      // exact names from the file for the Outliner
+      const nodeDefs = gltf.parser?.json?.nodes || [];
+      gltf.parser?.associations?.forEach((assoc, obj) => {
+        const def = assoc && assoc.nodes !== undefined ? nodeDefs[assoc.nodes] : null;
+        if (def?.name && obj?.isObject3D) obj.userData.outlinerName = def.name;
+      });
       removeBrokenTextures(root);
       return { root, format, animations: gltf.animations || [], missing: [...io.missing] };
     }

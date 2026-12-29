@@ -68,6 +68,7 @@ import {
 } from './render/customCameras.js';
 import { canvasToPngBlob, downloadBlob, downloadZip, slugify } from './render/download.js';
 import { dimensionLayout, drawDimensionOverlay, labelSlack } from './render/dimensions.js';
+import { buildOutliner, isEffectivelyOn, setPartVisible } from './render/outliner.js';
 import { isEmbedded, listenForModels, postToHost } from './bridge.js';
 
 // ---------------------------------------------------------------------------
@@ -190,6 +191,8 @@ const state = {
   batch: null, // { cancelled, results: [...] } while rendering
   customCameras: [], // cameras placed with "Add camera" (see render/customCameras.js)
   pendingCameras: null, // cameras sent by the designer before the model finished loading
+  pendingParts: null, // Outliner on/off by name, sent by the designer: { 'LF3SR_Open': true, ... }
+  cameraKey: null, // where this model's cameras are saved (fixed at load, whatever parts are switched on)
   cameraMode: false, // true while the user is placing a new camera
   camMove: 'orbit', // while placing: 'orbit' (circle the model's centre) or 'free' (can also pan)
 };
@@ -221,6 +224,10 @@ const ui = {
   customList: $('custom-list'),
   customLabel: $('custom-label'),
   addCameraBtn: $('add-camera-btn'),
+  outlinerSection: $('outliner-section'),
+  outlinerTree: $('outliner'),
+  outlinerReset: $('outliner-reset'),
+  outlinerNote: $('outliner-note'),
   camToolbar: $('cam-toolbar'),
   camPanel: $('cam-panel'),
   camModeButtons: $('cam-mode-buttons'),
@@ -282,6 +289,8 @@ let framing = null; // { box, size, radius, anchors, minDistance, maxDistance }
 let sceneReady = false; // the model is placed and shown in the 3D view
 let tracerReady = false; // the path tracer has the scene (BVH built) — needed only to render
 let tracerPromise = null; // in-flight preparation of the path tracer
+let tracerVersion = 0; // bumped whenever the scene changes (Outliner), so a stale preparation is ignored
+let outliner = null; // the model's parts and groups (render/outliner.js), or null for a single part
 let quickDirty = true; // the 3D view needs redrawing
 let dimsCanvas = null; // size-guide overlay on the 3D view (Dimensions shot)
 let personImage = null; // your own person cut-out (a canvas), or null for the built-in figure
@@ -410,7 +419,7 @@ async function initRenderer() {
   }
 
   // ?debug=1 exposes the internals in the console as window.studioRender
-  if (params.has('debug')) window.studioRender = { renderer, pathTracer, camera, controls, scene, state, enterCameraMode, saveCustomCamera, get framing() { return framing; } };
+  if (params.has('debug')) window.studioRender = { renderer, pathTracer, camera, controls, scene, state, enterCameraMode, saveCustomCamera, get framing() { return framing; }, get outliner() { return outliner; }, get tracerReady() { return tracerReady; } };
 
   new ResizeObserver(() => requestAnimationFrame(applyCanvasSize)).observe(ui.stage);
   // Browser zoom or moving the window to another display changes the pixel
@@ -617,6 +626,9 @@ async function loadModel(buffer, name, { baseUrl = '', displayName = null, resou
   tracerReady = false;
   tracerPromise = null;
   for (const cam of state.customCameras) state.selected.delete(cam.id);
+  state.cameraKey = null;
+  outliner = null;
+  renderOutliner();
   state.customCameras = [];
   renderCustomRows();
   setControlsEnabled(false);
@@ -626,7 +638,7 @@ async function loadModel(buffer, name, { baseUrl = '', displayName = null, resou
 
   try {
     setOverlay('Reading the model…', 'Parsing geometry and materials', 0.1);
-    const { root, missing } = await parseModel(buffer, { name, renderer, baseUrl, resources });
+    const { root, missing, animations } = await parseModel(buffer, { name, renderer, baseUrl, resources });
     if (missing.length) {
       const list = missing.slice(0, 4).join(', ') + (missing.length > 4 ? ` and ${missing.length - 4} more` : '');
       showNotice(
@@ -637,7 +649,11 @@ async function loadModel(buffer, name, { baseUrl = '', displayName = null, resou
 
     removeCurrentModel();
     modelRoot = root;
-    prepareMaterials(modelRoot);
+    // The file's own parts and groups; parked variants (e.g. a recliner's
+    // "Open" set) start switched off
+    outliner = buildOutliner(root, animations);
+    applyPendingParts();
+    prepareMaterials(modelRoot, { hideTiny: !outliner });
     scene.add(modelRoot);
     placeModel();
 
@@ -645,6 +661,7 @@ async function loadModel(buffer, name, { baseUrl = '', displayName = null, resou
     ui.modelTitle.textContent = state.modelName;
     document.title = `${state.modelName} · Studio Render`;
     restoreCustomCameras();
+    renderOutliner();
 
     getQuickRenderer();
     if (!rasterPreviewOk || !quickRenderer) {
@@ -697,10 +714,11 @@ function prepareTracer() {
   if (tracerReady) return Promise.resolve();
   if (tracerPromise) return tracerPromise;
   const forRoot = modelRoot;
+  const forVersion = tracerVersion;
   tracerPromise = pathTracer
     .setScene(scene, camera)
     .then(() => {
-      if (modelRoot !== forRoot) return; // a different model was loaded meanwhile
+      if (modelRoot !== forRoot || tracerVersion !== forVersion) return; // the scene changed meanwhile
       tracerReady = true;
       if (!state.batch && !holdStatus && sceneReady && !state.cameraMode) showReadyStatus();
     })
@@ -754,7 +772,7 @@ function disposeObject(root) {
 }
 
 // Path tracers are strict about a few things rasterizers forgive.
-function prepareMaterials(root) {
+function prepareMaterials(root, { hideTiny = true } = {}) {
   // Parts scaled (almost) to zero are "switched off" — e.g. the other pose of an
   // animated footrest. They're hidden so they neither reach the path tracer nor
   // stretch the framing. "Almost zero" is relative to the model's own scale, so
@@ -773,7 +791,8 @@ function prepareMaterials(root) {
 
   root.traverse((obj) => {
     if (!obj.isMesh) return;
-    if (meshScales.get(obj) < largest * 0.005) {
+    // (With an Outliner, parked parts are handled there, so they can be switched on.)
+    if (hideTiny && meshScales.get(obj) < largest * 0.005) {
       obj.visible = false;
       return;
     }
@@ -805,15 +824,36 @@ function placeModel() {
   const box = computeVisibleBox(modelRoot);
   if (box.isEmpty()) throw new ModelLoadError('This model has no visible geometry', 'The file loaded, but there are no meshes to render.');
 
-  const center = box.getCenter(new Vector3());
   const wrapper = new Group();
   wrapper.name = 'ModelWrapper';
   wrapper.add(modelRoot);
-  modelRoot.position.sub(new Vector3(center.x, box.min.y, center.z));
   modelRoot = wrapper;
   scene.add(modelRoot);
-  modelRoot.updateMatrixWorld(true);
+  recentreModel();
+  stageModel();
+}
 
+// Centres what's switched on over the origin and stands it on the floor.
+// Returns false if nothing is switched on.
+function recentreModel() {
+  const inner = modelRoot.children[0];
+  const box = computeVisibleBox(modelRoot);
+  if (box.isEmpty()) return false;
+  const center = box.getCenter(new Vector3());
+  inner.position.sub(new Vector3(center.x, box.min.y, center.z));
+  modelRoot.updateMatrixWorld(true);
+  return true;
+}
+
+// Measures the model and (re)builds everything that depends on its size:
+// framing, close-up anchors, the size guide, camera limits and the studio.
+function stageModel() {
+  if (backdropPivot) {
+    scene.remove(backdropPivot);
+    backdrop?.dispose();
+    backdropPivot = null;
+    backdrop = null;
+  }
   const placed = computeVisibleBox(modelRoot);
   const size = placed.getSize(new Vector3());
   const radius = placed.getBoundingSphere(new Sphere()).radius;
@@ -1337,6 +1377,12 @@ let wakeLock = null;
 async function startBatch(keysOverride = null) {
   const keys = (Array.isArray(keysOverride) ? keysOverride : selectedInOrder()).filter(isShot);
   if (!keys.length || !sceneReady || state.batch || state.cameraMode) return;
+  if (computeVisibleBox(modelRoot).isEmpty()) {
+    showNotice('Every part is switched off in the Outliner — switch at least one on to render.');
+    return;
+  }
+  clearTimeout(partsTimer); // apply a just-made Outliner change before rendering
+  if (partsPending) applyPartsChange();
 
   const [w, h] = SIZES[state.size].size;
   const batch = { cancelled: false, results: [], abortCapture: null, startedAt: performance.now() };
@@ -1367,8 +1413,9 @@ async function startBatch(keysOverride = null) {
     ui.angleBadge.hidden = false;
     ui.angleBadge.textContent = 'Preparing the renderer…';
     try {
-      await prepareTracer();
-      if (!tracerReady) await prepareTracer(); // a preparation for an older model just finished
+      // Loop: a preparation that started before the last change is ignored
+      for (let i = 0; i < 4 && !tracerReady; i++) await prepareTracer();
+      if (!tracerReady) throw new Error('The renderer could not catch up with the scene.');
     } catch (err) {
       console.error(err);
       finishBatch(true, 0, keys.length, 'The renderer couldn’t prepare this model. Reload the page and try again.');
@@ -1829,6 +1876,7 @@ function buildPanel() {
 
   // Add camera
   ui.addCameraBtn.addEventListener('click', enterCameraMode);
+  ui.outlinerReset.addEventListener('click', resetParts);
   ui.camCancel.addEventListener('click', () => exitCameraMode({ restore: true }));
   ui.camSave.addEventListener('click', () => saveCustomCamera({ render: false }));
   ui.camSaveRender.addEventListener('click', () => saveCustomCamera({ render: true }));
@@ -1940,6 +1988,8 @@ function setControlsEnabled(enabled) {
   const elements = [
     ...ui.angleList.querySelectorAll('input, button'),
     ...ui.customList.querySelectorAll('input, button'),
+    ...ui.outlinerTree.querySelectorAll('input, button'),
+    ui.outlinerReset,
     ...ui.qualityButtons.querySelectorAll('button'),
     ...ui.samplesRow.querySelectorAll('input, button'),
     ...ui.backgroundButtons.querySelectorAll('button'),
@@ -2013,8 +2063,161 @@ function applyOptions(options = {}) {
   if (Array.isArray(options.cameras) && options.cameras.length) {
     state.pendingCameras = options.cameras;
   }
+  // Outliner parts on/off by name: { 'LF3SR_Open': true, 'LF3SR_Closed': false }
+  if (options.parts && typeof options.parts === 'object') {
+    state.pendingParts = options.parts;
+    if (outliner && sceneReady) {
+      applyPendingParts();
+      renderOutliner();
+      schedulePartsChange(0);
+    }
+  }
   if (options.autoRender) state.autoRender = true;
   updateRenderButton();
+}
+
+// ---------------------------------------------------------------------------
+// Outliner — switch the model's own parts and groups on and off
+// ---------------------------------------------------------------------------
+
+let partsTimer = 0;
+let partsPending = false;
+let tracerWarmTimer = 0;
+
+function applyPendingParts() {
+  const wanted = state.pendingParts;
+  state.pendingParts = null;
+  if (!wanted || !outliner) return;
+  for (const item of outliner.rows) {
+    const key = [item.name, item.altName].find((k) => k && Object.prototype.hasOwnProperty.call(wanted, k));
+    if (key) setPartVisible(item, !!wanted[key]);
+  }
+}
+
+function partsState() {
+  const out = {};
+  if (outliner) for (const item of outliner.rows) out[item.name] = item.obj.visible;
+  return out;
+}
+
+// Re-measures and re-frames after parts change. Debounced, so clicking
+// several switches quickly costs one update.
+function schedulePartsChange(delay = 120) {
+  partsPending = true;
+  clearTimeout(partsTimer);
+  partsTimer = setTimeout(applyPartsChange, delay);
+}
+
+function applyPartsChange() {
+  partsPending = false;
+  if (!sceneReady || !modelRoot) return;
+  const anyOn = recentreModel();
+  if (!anyOn) {
+    showNotice('Every part is switched off — switch at least one on in the Outliner.');
+    quickDirty = true;
+    updateRenderButton();
+    return;
+  }
+  showNotice('');
+  stageModel();
+  // The path tracer gets the new scene: quietly in the background now, and
+  // Start rendering always waits until it's up to date
+  tracerVersion++;
+  tracerReady = false;
+  clearTimeout(tracerWarmTimer);
+  tracerWarmTimer = setTimeout(() => {
+    if (!state.batch && !tracerReady) prepareTracer().catch((err) => console.warn('Renderer preparation failed (will retry on render):', err));
+  }, 900);
+
+  if (state.previewView) applyView(state.previewView);
+  else afterCameraMoved();
+  quickDirty = true;
+  drawDimsPreview();
+  updateRenderButton();
+  postToHost('parts-changed', { parts: partsState() });
+}
+
+function renderOutliner() {
+  const tree = ui.outlinerTree;
+  tree.textContent = '';
+  ui.outlinerSection.hidden = !outliner;
+  if (!outliner) return;
+  ui.outlinerNote.textContent = outliner.parkedCount
+    ? `${outliner.parkedCount} group${outliner.parkedCount === 1 ? ' is' : 's are'} hidden in the file (e.g. another pose) and start${outliner.parkedCount === 1 ? 's' : ''} switched off — switch on to show it in its real position.` +
+      (outliner.approximate
+        ? ' This file has no animation for it, so its position is worked out from the matching group (same floor, centre and back) — a GLB exported with the animation gives the exact pose.'
+        : '')
+    : '';
+
+  const isShown = (item) => {
+    for (let p = item.parent; p; p = p.parent) if (!p.expanded) return false;
+    return true;
+  };
+
+  for (const item of outliner.rows) {
+    if (!isShown(item)) continue;
+    const row = document.createElement('div');
+    row.className = 'part';
+    row.style.paddingLeft = `${6 + item.depth * 16}px`;
+    row.classList.toggle('off', !isEffectivelyOn(item));
+
+    const caret = document.createElement('button');
+    caret.type = 'button';
+    caret.className = 'part-caret';
+    if (item.children.length) {
+      caret.textContent = item.expanded ? '▾' : '▸';
+      caret.setAttribute('aria-label', item.expanded ? `Collapse ${item.name}` : `Expand ${item.name}`);
+      caret.addEventListener('click', () => {
+        item.expanded = !item.expanded;
+        renderOutliner();
+      });
+    } else {
+      caret.disabled = true;
+      caret.classList.add('leaf');
+    }
+
+    const label = document.createElement('label');
+    label.className = 'part-label';
+    const box = document.createElement('input');
+    box.type = 'checkbox';
+    box.checked = item.obj.visible;
+    box.setAttribute('aria-label', `Show ${item.name}`);
+    box.addEventListener('change', () => {
+      setPartVisible(item, box.checked);
+      renderOutliner();
+      schedulePartsChange();
+    });
+    const name = document.createElement('span');
+    name.className = 'part-name';
+    name.textContent = item.name;
+    name.title = item.name;
+    const meta = document.createElement('span');
+    meta.className = 'part-meta';
+    meta.textContent = item.isMesh ? '' : `${item.meshCount} part${item.meshCount === 1 ? '' : 's'}`;
+    label.append(box, name, meta);
+    if (item.parked) {
+      const tag = document.createElement('span');
+      tag.className = 'part-tag';
+      const exact = item.shownPose?.source === 'animation';
+      tag.textContent = exact ? 'pose' : 'auto';
+      tag.title = exact
+        ? 'Hidden in the file; switching it on moves it into the pose from the file’s animation'
+        : 'Hidden in the file; switching it on places it next to its matching group (no animation in the file)';
+      label.append(tag);
+    }
+    row.append(caret, label);
+    tree.appendChild(row);
+  }
+  const busy = !!state.batch || !sceneReady;
+  for (const el of tree.querySelectorAll('input, button:not(.leaf)')) el.disabled = busy;
+  ui.outlinerReset.disabled = busy;
+}
+
+function resetParts() {
+  if (!outliner) return;
+  for (const item of outliner.rows) setPartVisible(item, item.defaultOn);
+  renderOutliner();
+  schedulePartsChange(0);
 }
 
 // ---------------------------------------------------------------------------
@@ -2298,7 +2501,9 @@ function renameCustomCamera(id, label) {
 }
 
 function cameraStorageKey() {
-  return framing ? storageKey(slugify(state.modelName), framing.size) : null;
+  // Fixed when the model loads, so switching parts in the Outliner keeps your cameras
+  if (!state.cameraKey && framing) state.cameraKey = storageKey(slugify(state.modelName), framing.size);
+  return state.cameraKey;
 }
 
 function persistCustomCameras() {
